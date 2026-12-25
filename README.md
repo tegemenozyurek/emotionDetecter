@@ -2,13 +2,13 @@
 
 [![Python](https://img.shields.io/badge/python-3.10%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.x-EE4C2C?logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![Live demo](https://img.shields.io/badge/live%20demo-open-8B5CF6?logo=googlechrome&logoColor=white)](https://tegemenozyurek.github.io/emotionDetecter/)
+[![Live demo](https://img.shields.io/badge/live%20demo-open-8B5CF6?logo=googlechrome&logoColor=white)](https://emotiondetecter.web.app/)
 [![Dataset](https://img.shields.io/badge/data-FER%2B%20%2B%20RAF--DB-20BEFF?logo=kaggle&logoColor=white)](https://github.com/microsoft/FERPlus)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
 **Real-time facial emotion recognition with CNNs trained from scratch.** Turn on your webcam or drop a photo: every face is found, aligned and classified as angry, disgusted, afraid, happy, neutral, sad or surprised, entirely in your browser.
 
-### ▶ [Try it live in your browser](https://tegemenozyurek.github.io/emotionDetecter/)
+### ▶ [Try it live in your browser](https://emotiondetecter.web.app/)
 
 Nothing to install. Your camera feed never leaves your device: face detection and the model both run locally in the browser (Chrome or Edge recommended for WebGPU).
 
@@ -74,7 +74,9 @@ cd emotionDetecter
 python3 -m http.server -d web 8000      # then open http://localhost:8000
 ```
 
-The web app ([`web/`](web/)) runs entirely in the browser: MediaPipe finds the faces, each face is aligned, and the model runs with ONNX Runtime Web on the GPU (WebGPU, about 7 ms per face, with a WASM fallback). Faces are tracked between frames and their scores smoothed, so the label does not flicker. No image or video leaves your device. Hover a model name to see what changed; turn on *Model input* to see the aligned face the model receives.
+The web app ([`web/`](web/)) runs entirely in the browser: MediaPipe finds the faces, each face is aligned, and the model runs with ONNX Runtime Web on the GPU (WebGPU, about 7 ms per face, with a WASM fallback; model weights are stored as float16, which halves the download and gives the same label on all 3,068 RAF-DB test faces). Faces are tracked between frames and their scores smoothed, so the label does not flicker. No image or video leaves your device. The whole page takes the color of your emotion and a drawn face mirrors your expression. *Save a card* turns the moment into an image, and *Model input* shows the aligned face the model receives.
+
+The live demo is on Firebase Hosting. To publish a new version: `firebase deploy --only hosting`.
 
 **Only real faces get a label.** Face detectors also fire on pets, cartoons, emoji and posters, so every candidate is checked three times: the MediaPipe detector, MediaPipe's 478-point landmark model, and a small face gate CNN trained on 16k animal, 10k cartoon and 3k emoji faces. Photos and videos are also scanned in tiles at two scales to find small, far-away faces. On a mixed test scene, 58 of 60 real faces were found (all 13 tiny 60 px ones) and no emoji was accepted. When the model is not confident (below 40%) or the head is turned too far, the label says *unsure* instead of guessing.
 

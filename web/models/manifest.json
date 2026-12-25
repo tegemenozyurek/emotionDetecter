@@ -22,6 +22,7 @@
     {
       "version": "eD0.1",
       "file": "models/eD0.1.onnx",
+      "bytes": 9646674,
       "size": 48,
       "template": [
         [
@@ -60,6 +61,7 @@
     {
       "version": "eD0.5",
       "file": "models/eD0.5.onnx",
+      "bytes": 9646674,
       "size": 48,
       "template": [
         [
@@ -98,6 +100,7 @@
     {
       "version": "eD0.7",
       "file": "models/eD0.7.onnx",
+      "bytes": 9646674,
       "size": 48,
       "template": [
         [
@@ -136,6 +139,7 @@
     {
       "version": "eDv1.0",
       "file": "models/eDv1.0.onnx",
+      "bytes": 22391176,
       "size": 64,
       "template": [
         [
@@ -242,20 +246,6 @@
       "test_rafdb": 0.8490000000000001,
       "webcam": 0.6729999999999999,
       "live": true
-    }
-  ],
-  "charts": [
-    {
-      "file": "assets/benchmark.png",
-      "caption": "Accuracy on FER+, RAF-DB and a simulated webcam"
-    },
-    {
-      "file": "assets/webcam_conditions.png",
-      "caption": "Simulated webcam: accuracy per condition"
-    },
-    {
-      "file": "assets/alignment.png",
-      "caption": "Every face is aligned the same way in training and live"
     }
   ],
   "gate": {

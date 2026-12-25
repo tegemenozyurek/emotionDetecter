@@ -10,11 +10,11 @@ Usage:
   python scripts/export_web.py eD0.5 eDv1.0
 """
 import json
-import shutil
 import sys
 from pathlib import Path
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 import torch
 
@@ -43,6 +43,25 @@ def load(version):
     return model.eval(), spec
 
 
+def store_half(path):
+    """Store the weights as float16 (half the download). A Cast after each one turns it back into
+    float32 when the model loads, so inference runs at the same precision and speed on every device."""
+    model = onnx.load(str(path))
+    casts = []
+    for w in list(model.graph.initializer):
+        values = onnx.numpy_helper.to_array(w)
+        if values.dtype != np.float32 or values.size < 1024:
+            continue
+        small = onnx.numpy_helper.from_array(values.astype(np.float16), f"{w.name}_half")
+        casts.append(onnx.helper.make_node("Cast", [small.name], [w.name], to=onnx.TensorProto.FLOAT))
+        model.graph.initializer.remove(w)
+        model.graph.initializer.append(small)
+    for i, node in enumerate(casts):
+        model.graph.node.insert(i, node)
+    onnx.checker.check_model(model)
+    onnx.save(model, str(path))
+
+
 def main():
     versions = sys.argv[1:] or available_models()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -62,10 +81,14 @@ def main():
         got = ort.InferenceSession(str(path)).run(None, {"input": x.numpy()})[0]
         diff = float(np.abs(expected - got).max())
         assert diff < 1e-3, f"{v}: ONNX output differs from PyTorch by {diff}"
+        store_half(path)
+        half = ort.InferenceSession(str(path)).run(None, {"input": x.numpy()})[0]
+        diff = float(np.abs(expected - half).max())
+        assert diff < 5e-2, f"{v}: half-size ONNX output differs from PyTorch by {diff}"
 
         info = model_info.load(v)
         entries.append({
-            "version": v, "file": f"models/{v}.onnx", **spec,
+            "version": v, "file": f"models/{v}.onnx", "bytes": path.stat().st_size, **spec,
             "tagline": info.tagline, "summary": info.summary, "changes": info.changes,
             "train_images": info.train_images, "dataset": info.dataset,
             "train_time": info.train_time if info.train_seconds else None,
@@ -74,7 +97,7 @@ def main():
         print(f"{v:<8} -> {path.relative_to(ROOT)} ({path.stat().st_size / 1e6:.1f} MB), "
               f"input {spec['size']}x{spec['size']}, max diff vs PyTorch {diff:.1e}")
 
-    # "About the models" section: every version (live or not) and the comparison charts.
+    # "About the models" section: every version (live or not) with its results.
     about = []
     for v in available_models():
         info = model_info.load(v)
@@ -83,17 +106,8 @@ def main():
                       "train_time": info.train_time if info.train_seconds else None,
                       "test_ferplus": info.test_ferplus, "test_rafdb": info.test_rafdb, "webcam": info.webcam,
                       "live": v in versions})
-    charts = []
-    for src, caption in [("assets/v1/benchmark.png", "Accuracy on FER+, RAF-DB and a simulated webcam"),
-                         ("assets/v1/webcam_conditions.png", "Simulated webcam: accuracy per condition"),
-                         ("assets/v1/alignment.png", "Every face is aligned the same way in training and live")]:
-        if (ROOT / src).exists():
-            (ROOT / "web" / "assets").mkdir(parents=True, exist_ok=True)
-            shutil.copy(ROOT / src, ROOT / "web" / "assets" / Path(src).name)
-            charts.append({"file": f"assets/{Path(src).name}", "caption": caption})
-
     manifest = {"emotions": EMOTIONS, "emoji": [EMOJI[e] for e in EMOTIONS],
-                "default": versions[-1], "models": entries, "about": about, "charts": charts}
+                "default": versions[-1], "models": entries, "about": about}
     gate_dir = ROOT / "models" / "_gate"
     if (gate_dir / "config.json").exists() and (OUT / "gate.onnx").exists():
         g = json.loads((gate_dir / "config.json").read_text())

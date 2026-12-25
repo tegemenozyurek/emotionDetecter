@@ -3,6 +3,8 @@
 //   Actor Game    — act the emotion on screen; the model scores how convincing it was.
 // While a game runs, the camera is moved from the main stage to the game's own camera view.
 
+import { COLORS, INK, blend, drawFace, faceSVG } from "./faces.js?v=13";
+
 const HAPPY = "happy", SURPRISE = "surprise";
 const $ = (id) => document.getElementById(id);
 
@@ -15,11 +17,15 @@ window.addEventListener("camerastop", () => Object.assign(live, { probs: null, b
 const prob = (name) => (live.probs ? live.probs[live.emotions.indexOf(name)] : 0);
 const faceVisible = () => Boolean(live.probs) && performance.now() - live.at < 600;
 
-async function useCamera(video) {
+// Opens the camera straight away, then waits until the model is ready to read it.
+async function useCamera(video, tell = () => {}) {
   const ed = window.emotionDetecter;
-  for (let i = 0; i < 100 && !ed?.ready; i++) await new Promise((r) => setTimeout(r, 100));
   await ed.startCamera(video);
-  return Boolean(ed.stream);
+  while (ed.stream && !ed.ready && !ed.failed) {
+    tell("The model is still loading. The game starts when it's ready.");
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  return Boolean(ed.stream) && ed.ready;
 }
 
 function loadBest(key) {
@@ -37,8 +43,6 @@ function fitCanvas(canvas, width, height) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   return ctx;
 }
-
-const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // A still copy of the current camera frame and what the model saw in it.
 function snapshot() {
@@ -77,27 +81,25 @@ function drawCamOverlay(canvas, video, frozen = null) {
   let [x, y, w, h] = view.box;
   x = view.width - x - w;  // mirrored
   x = ox + x * scale; y = oy + y * scale; w *= scale; h *= scale;
-  ctx.lineWidth = 2.5;
-  const grad = ctx.createLinearGradient(x, y, x + w, y + h);
-  grad.addColorStop(0, "#8b5cf6");
-  grad.addColorStop(1, "#06b6d4");
-  ctx.strokeStyle = grad;
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.stroke();
-  const p = view.probs, top = p.indexOf(Math.max(...p));
-  const label = `${live.emoji[top]} ${live.emotions[top]} ${Math.round(p[top] * 100)}%`;
-  ctx.font = "600 12px -apple-system, Inter, sans-serif";
-  const tw = ctx.measureText(label).width + 14;
-  const ly = y - 26 >= 0 ? y - 26 : y + 4;
-  ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
-  ctx.beginPath(); ctx.roundRect(x, ly, tw, 22, 999); ctx.fill();
-  ctx.fillStyle = "#fff";
+  const p = view.probs, top = p.indexOf(Math.max(...p)), name = live.emotions[top];
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = COLORS[name];
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, Math.min(w, h) * 0.2); ctx.stroke();
+  const label = `${name[0].toUpperCase()}${name.slice(1)} ${Math.round(p[top] * 100)}%`;
+  ctx.font = "700 13px Figtree, system-ui, sans-serif";
+  const tw = ctx.measureText(label).width + 16, lx = Math.max(3, Math.min(x, rect.width - tw - 3));
+  const ly = y - 28 >= 0 ? y - 28 : y + 4;
+  ctx.fillStyle = COLORS[name];
+  ctx.beginPath(); ctx.roundRect(lx, ly, tw, 24, 8); ctx.fill();
+  ctx.fillStyle = INK;
   ctx.textBaseline = "middle";
-  ctx.fillText(label, x + 7, ly + 11.5);
+  ctx.fillText(label, lx + 8, ly + 12.5);
 }
 
 // ---------------------------------------------------------------- Reaction Dino (a cube with your face)
 
-const W = 900, H = 260, GROUND = 214, CUBE = 56;
+let W = 900;  // the visible width follows the shape of the canvas
+const H = 330, GROUND = 262, CUBE = 56;
 const GRAVITY = 2400, JUMP_SPEED = 860, THRESHOLD = 0.5;
 
 const dino = {
@@ -175,58 +177,87 @@ function drawCube(ctx, c) {
     ctx.scale(-1, 1);
     ctx.drawImage(image, cx - side / 2, cy - side / 2, side, side, 0, 0, c.w, c.h);
   } else {
-    ctx.fillStyle = css("--card-2");
+    ctx.fillStyle = COLORS.happy;
     ctx.fillRect(c.x, c.y, c.w, c.h);
-    ctx.font = `${Math.min(c.w, c.h) * 0.7}px serif`;
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    ctx.fillText("🙂", c.x + c.w / 2, c.y + c.h / 2 + 2);
+    const size = Math.min(c.w, c.h) * 1.08;
+    drawFace(ctx, live.probs ? blend(live.probs, live.emotions) : dino.state === "over" ? "sad" : dino.y > 0 ? "happy" : dino.ducking ? "surprise" : "neutral",
+      c.x + (c.w - size) / 2, c.y + (c.h - size) / 2, size);
   }
   ctx.restore();
-  const grad = ctx.createLinearGradient(c.x, c.y, c.x + c.w, c.y + c.h);
-  grad.addColorStop(0, "#8b5cf6");
-  grad.addColorStop(1, "#06b6d4");
-  ctx.lineWidth = 3;
-  ctx.strokeStyle = grad;
+  ctx.lineWidth = 4;
+  ctx.strokeStyle = INK;
   ctx.beginPath();
   ctx.roundRect(c.x, c.y, c.w, c.h, 10);
   ctx.stroke();
 }
 
+function drawCactus(ctx, o) {
+  const t = o.w * 0.36, cx = o.x + o.w / 2;
+  ctx.fillStyle = COLORS.disgust;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3.5;
+  ctx.lineJoin = "round";
+  const arm = (side, y) => {
+    ctx.beginPath();
+    ctx.roundRect(side < 0 ? cx - t * 1.5 : cx, y + 6, t * 1.5, t * 0.8, 4);
+    ctx.roundRect(cx + side * t * 1.5 - (side < 0 ? 0 : t * 0.8), y - 8, t * 0.8, 20, 4);
+    ctx.stroke(); ctx.fill();
+  };
+  arm(-1, o.y + 16);
+  arm(1, o.y + 10);
+  ctx.beginPath();
+  ctx.roundRect(cx - t / 2, o.y, t, o.h + 1, [t / 2, t / 2, 0, 0]);
+  ctx.stroke(); ctx.fill();
+}
+
+function drawBird(ctx, o, now) {
+  const flap = Math.sin(now / 80) * 14, x = o.x, y = o.y;
+  ctx.fillStyle = COLORS.sad;
+  ctx.strokeStyle = INK;
+  ctx.lineWidth = 3.5;
+  ctx.lineJoin = "round";
+  ctx.beginPath();  // body, beak to the left, tail to the right
+  ctx.moveTo(x - 4, y + 14);
+  ctx.quadraticCurveTo(x + 8, y + 2, x + 24, y + 7);
+  ctx.lineTo(x + 46, y + 4);
+  ctx.lineTo(x + 40, y + 17);
+  ctx.quadraticCurveTo(x + 22, y + 28, x + 8, y + 19);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.beginPath();  // wing
+  ctx.moveTo(x + 14, y + 11);
+  ctx.quadraticCurveTo(x + 26, y + 10 - flap * 1.6, x + 36, y + 11 - flap * 1.3);
+  ctx.quadraticCurveTo(x + 32, y + 16, x + 24, y + 16);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.fillStyle = INK;
+  ctx.beginPath(); ctx.arc(x + 8, y + 11, 2.4, 0, 7); ctx.fill();
+}
+
+function setText(id, html) { if ($(id).innerHTML !== html) $(id).innerHTML = html; }
+
 function dinoDraw() {
   const rect = $("dinoCanvas").getBoundingClientRect();
   const ctx = fitCanvas($("dinoCanvas"), rect.width, rect.height);
-  ctx.scale(rect.width / W, rect.height / H);  // draw in a fixed 900 x 260 world
-  const text = css("--text"), muted = css("--muted");
+  const k = rect.height / H;
+  W = rect.width / k;
+  ctx.scale(k, k);
   ctx.clearRect(0, 0, W, H);
-  ctx.strokeStyle = muted;
-  ctx.globalAlpha = 0.5;
-  ctx.beginPath(); ctx.moveTo(0, GROUND + 1); ctx.lineTo(W, GROUND + 1); ctx.stroke();
-  ctx.globalAlpha = 1;
-
+  ctx.fillStyle = INK;
+  ctx.fillRect(0, GROUND - 1, W, 4);
+  dino.scroll = (dino.scroll || 0) + (dino.state === "playing" ? dino.speed / 60 : 0);
+  for (let i = 0; i < W / 90 + 2; i++) {  // pebbles make the speed visible
+    const x = ((i * 90 - dino.scroll) % (W + 90) + W + 90) % (W + 90) - 40;
+    ctx.beginPath(); ctx.roundRect(x, GROUND + 20 + (i % 3) * 13, 12 + (i % 2) * 14, 4, 2); ctx.fill();
+  }
+  for (const o of dino.obstacles) (o.kind === "bird" ? drawBird : drawCactus)(ctx, o, performance.now());
   drawCube(ctx, cubeBox());
 
-  ctx.textAlign = "left";
-  ctx.textBaseline = "bottom";
-  for (const o of dino.obstacles) {
-    ctx.font = o.kind === "bird" ? "34px serif" : `${o.h + 6}px serif`;
-    ctx.fillText(o.kind === "bird" ? "🦅" : "🌵", o.x - 4, o.y + o.h + 4);
-  }
-
-  ctx.fillStyle = text;
-  ctx.font = "600 15px ui-monospace, Menlo, monospace";
-  ctx.textAlign = "right";
-  ctx.textBaseline = "top";
-  ctx.fillText(`${String(Math.floor(dino.score)).padStart(5, "0")}   best ${String(dino.best).padStart(5, "0")}`, W - 16, 14);
-  if (dino.state !== "playing") {
-    ctx.textAlign = "center";
-    ctx.font = "700 22px -apple-system, Inter, sans-serif";
-    ctx.fillText(dino.state === "over" ? "Game over" : "Press Start", W / 2, 72);
-    ctx.font = "15px -apple-system, Inter, sans-serif";
-    ctx.fillStyle = muted;
-    ctx.fillText(dino.state === "over" ? `Score ${Math.floor(dino.score)} · press Restart`
-      : "😄 smile = jump    😮 surprise = duck    (or ↑ / ↓ keys)", W / 2, 104);
-  }
+  setText("dinoScore", String(Math.floor(dino.score)));
+  setText("dinoBest", dino.best ? `Best ${dino.best}` : "");
+  setText("dinoMsg", dino.state === "playing" ? "" : dino.state === "over"
+    ? `Ouch.<small>You made it to ${Math.floor(dino.score)}. Press Restart to go again.</small>`
+    : "Ready to run?<small>No camera? The ↑ and ↓ keys work too.</small>");
 }
 
 function meter(id, value) {
@@ -236,9 +267,9 @@ function meter(id, value) {
 
 async function dinoStart() {
   $("dinoStart").disabled = true;
-  const ok = await useCamera($("dinoCam"));
+  const ok = await useCamera($("dinoCam"), (t) => { $("dinoHint").textContent = t; });
   $("dinoStart").disabled = false;
-  $("dinoHint").textContent = ok ? "" : "Allow camera access to play with your face (↑ / ↓ keys also work).";
+  $("dinoHint").textContent = ok ? "" : "No camera, so play with the ↑ and ↓ keys.";
   dinoReset("playing");
   $("dinoStart").textContent = "Restart";
 }
@@ -246,25 +277,26 @@ async function dinoStart() {
 // ---------------------------------------------------------------- Actor Game
 
 const ROUNDS = 5, COUNTDOWN = 3, PERFORM = 3, WINDOW = 6;
-const EMOJI = { angry: "😠", disgust: "🤢", fear: "😨", happy: "😄", neutral: "😐", sad: "😢", surprise: "😮" };
+const TARGETS = Object.keys(COLORS).filter((e) => e !== "unsure");
+const actorFace = (e) => `<div class="actor-face">${faceSVG(e)}</div>`;
 const actor = { run: 0, best: loadBest("actor-best") };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function rating(avg) {
-  if (avg >= 85) return "🏆 Oscar-worthy";
-  if (avg >= 65) return "🎬 Leading role";
-  if (avg >= 45) return "🎭 Supporting role";
-  return "🎟️ Audience member";
+  if (avg >= 85) return "Oscar-worthy";
+  if (avg >= 65) return "Leading role";
+  if (avg >= 45) return "Supporting role";
+  return "Audience member";
 }
 
 // Returns the round's score, or null if a restart cancelled this run.
 async function actorRound(run, target, index) {
-  $("actorStage").innerHTML = `<div class="actor-round">Round ${index + 1} of ${ROUNDS}</div>` +
-    `<div class="actor-emoji">${EMOJI[target]}</div><div class="actor-target">${target}</div>` +
+  $("actorStage").style.background = COLORS[target];
+  $("actorStage").innerHTML = `<div class="actor-round">Round ${index + 1} of ${ROUNDS}</div>${actorFace(target)}<div class="actor-target">${target[0].toUpperCase()}${target.slice(1)}</div>` +
     `<div class="actor-count" id="actorCount"></div><div class="actor-meter"><span id="actorMeter"></span></div>`;
   for (let c = COUNTDOWN; c > 0; c--) {
     if (run !== actor.run) return null;
-    $("actorCount").textContent = `Get ready… ${c}`;
+    $("actorCount").textContent = `Get ready, ${c}`;
     await sleep(1000);
   }
   // Score = the most convincing moment: highest short-window average of the target probability.
@@ -287,13 +319,17 @@ async function actorRound(run, target, index) {
 async function actorPlay() {
   const run = ++actor.run;  // pressing Restart starts a new run; the old one stops at its next check
   $("actorStart").textContent = "Restart";
-  if (!(await useCamera($("actorCam")))) {
-    $("actorStage").innerHTML = `<div class="actor-emoji">📷</div><div class="actor-target">Camera needed</div>` +
+  const ok = await useCamera($("actorCam"), (t) => {
+    if (run === actor.run) $("actorStage").innerHTML = `${actorFace("asleep")}<div class="actor-target">One moment</div><div class="actor-best">${t}</div>`;
+  });
+  if (run !== actor.run) return;
+  if (!ok) {
+    $("actorStage").innerHTML = `${actorFace("sad")}<div class="actor-target">Camera needed</div>` +
       `<div class="actor-best">Allow camera access in the address bar, then press Start again.</div>`;
     $("actorStart").textContent = "Start";
     return;
   }
-  const pool = Object.keys(EMOJI);
+  const pool = [...TARGETS];
   const targets = Array.from({ length: ROUNDS }, () => pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
   const scores = [];
   for (const [i, t] of targets.entries()) {
@@ -306,11 +342,12 @@ async function actorPlay() {
     actor.best = total;
     saveBest("actor-best", total);
   }
-  $("actorStage").innerHTML = `<div class="actor-result">${rating(total / ROUNDS)}</div>` +
-    `<div class="actor-total">${total} <span>/ ${ROUNDS * 100}</span></div>` +
-    `<ul class="actor-scores">${targets.map((t, i) => `<li><span>${EMOJI[t]} ${t}</span>` +
-      `<span class="bar"><span style="width:${scores[i]}%"></span></span><b>${scores[i]}</b></li>`).join("")}</ul>` +
-    `<div class="actor-best">Best: ${actor.best} / ${ROUNDS * 100}</div>`;
+  $("actorStage").style.background = "";
+  $("actorStage").innerHTML = `<div class="actor-target">${rating(total / ROUNDS)}</div>` +
+    `<div class="actor-total">${total} of ${ROUNDS * 100}</div>` +
+    `<ul class="actor-scores">${targets.map((t, i) => `<li><span style="background:${COLORS[t]};border-radius:10px">${faceSVG(t)}</span><span>${t}</span>` +
+      `<span class="bar"><span style="width:${scores[i]}%;background:${COLORS[t]}"></span></span><b>${scores[i]}</b></li>`).join("")}</ul>` +
+    `<div class="actor-best">Your best: ${actor.best}</div>`;
   $("actorStart").textContent = "Play again";
 }
 
@@ -326,13 +363,20 @@ function frame(now) {
       meter("dinoSmile", prob(HAPPY));
       meter("dinoSurprise", prob(SURPRISE));
       drawCamOverlay($("dinoCamOverlay"), $("dinoCam"), dino.state === "over" ? dino.frozen : null);
-      if (dino.state === "over") $("dinoHint").textContent = "Camera off · press Restart to play again";
-      else if (live.source === $("dinoCam")) $("dinoHint").textContent = faceVisible() ? "" : "No face — look at the camera";
+      if (dino.state === "over") $("dinoHint").textContent = "The camera is off.";
+      else if (dino.state === "playing" && live.source === $("dinoCam")) $("dinoHint").textContent = faceVisible() ? "" : "No face. Look at the camera.";
     } else {
       drawCamOverlay($("actorCamOverlay"), $("actorCam"));
     }
   }
   requestAnimationFrame(frame);
+}
+
+function actorReady() {
+  $("actorStage").style.background = "";
+  $("actorStage").innerHTML = `${actorFace("happy")}<div class="actor-target">Ready for your close-up?</div>` +
+    (actor.best ? `<div class="actor-best">Your best: ${actor.best} of ${ROUNDS * 100}</div>` : "");
+  $("actorStart").textContent = "Start";
 }
 
 function showGame(name) {
@@ -343,7 +387,7 @@ function showGame(name) {
   if (live.source && Object.values(cams).includes(live.source) && live.source !== cams[name]) {
     window.emotionDetecter.startCamera(cams[name]);
   }
-  if (name !== "actor") actor.run++;  // leaving the Actor Game stops a running round
+  if (name !== "actor") { actor.run++; actorReady(); }  // leaving the Actor Game stops a running round
 }
 
 document.querySelectorAll(".game-tab").forEach((tab) => tab.addEventListener("click", () => showGame(tab.dataset.game)));
@@ -361,6 +405,5 @@ window.addEventListener("keyup", (e) => { if (keyMap[e.key]) dino.keys[keyMap[e.
 window.emotionGames = { dino, actor, live, step: dinoStep, draw: dinoDraw };  // test hook
 
 dinoReset("ready");
-$("actorBest").textContent = actor.best ? `Best: ${actor.best} / ${ROUNDS * 100}` : "";
 showGame("dino");
 requestAnimationFrame(frame);

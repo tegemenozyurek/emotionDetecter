@@ -3,157 +3,226 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>emotionDetecter · live</title>
-<meta name="description" content="Real-time facial emotion recognition that runs entirely in your browser. Video never leaves your device.">
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎭</text></svg>">
-<link rel="stylesheet" href="style.css?v=11">
+<title>emotionDetecter</title>
+<meta name="description" content="Make a face and watch a neural network read it live. Seven emotions from your webcam, a photo or a video, entirely in your browser.">
+<link rel="canonical" href="https://emotiondetecter.web.app/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="emotionDetecter">
+<meta property="og:url" content="https://emotiondetecter.web.app/">
+<meta property="og:title" content="Make a face. A neural network reads it live.">
+<meta property="og:description" content="Seven emotions from your webcam, a photo or a video. Trained from scratch, runs entirely in your browser.">
+<meta property="og:image" content="https://emotiondetecter.web.app/assets/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="627">
+<meta property="og:image:alt" content="Seven drawn faces, one per emotion, under the words Make a face.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#ffd02f">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&family=Gabarito:wght@600;800&display=swap">
+<link rel="stylesheet" href="style.css?v=14">
 </head>
 <body>
-<header class="top">
-  <div class="brand">
-    <h1>emotion<span>Detecter</span></h1>
-    <p>Live facial emotion recognition · runs entirely in your browser</p>
+<div class="flood" id="live" data-mode="idle" data-loading>
+  <header class="nav wrap">
+    <a class="logo" href="#live"><img src="assets/icon.svg" alt="" width="32" height="32"><span>emotionDetecter</span></a>
+    <button class="menu" id="menu" aria-expanded="false" aria-controls="links" aria-label="Menu"><span></span><span></span></button>
+    <nav id="links" aria-label="Sections">
+      <a href="#video-analysis">Video</a>
+      <a href="#games">Games</a>
+      <a href="#how">How it works</a>
+      <a href="#results">Results</a>
+      <a href="https://github.com/tegemenozyurek/emotionDetecter" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </header>
+
+  <main class="hero wrap">
+    <div class="side">
+      <div class="intro" id="intro">
+        <h1>Make a face.</h1>
+        <p>A neural network I trained from scratch reads it live. Seven emotions, from your webcam, a photo or a video.</p>
+      </div>
+
+      <div class="readout" id="readout" hidden>
+        <div class="now">
+          <div class="mirror" id="mirror"></div>
+          <div aria-live="off">
+            <div class="word" id="word">Looking…</div>
+            <div class="sub" id="sub"></div>
+          </div>
+        </div>
+        <ul class="bars" id="bars"></ul>
+        <div class="people" id="people" hidden></div>
+        <div class="crops" id="crops" hidden>
+          <h2>What the model sees</h2>
+          <div class="crops-row" id="cropsRow"></div>
+        </div>
+      </div>
+
+      <div class="actions">
+        <button id="camera" class="btn solid">Start camera</button>
+        <label class="btn" for="file">Upload a photo</label>
+        <input type="file" id="file" class="visually-hidden" accept="image/*">
+      </div>
+      <p class="notice" id="notice" role="alert" hidden></p>
+      <button class="btn solid" id="retry" hidden>Try again</button>
+      <p class="private">Nothing is uploaded. Every frame stays in this tab.</p>
+    </div>
+
+    <div class="stage">
+      <div class="frame">
+      <div class="viewport" id="viewport">
+        <div class="bigface" id="bigface"></div>
+        <video id="video" playsinline muted hidden></video>
+        <canvas id="still" hidden></canvas>
+        <canvas id="overlay"></canvas>
+        <div class="loading" id="loading">
+          <b class="load-pct" id="loadPct">0%</b>
+          <div><div class="load-text" id="loadText">Waking up the model</div><div class="load-note" id="loadNote">Next time it opens much faster.</div></div>
+          <div class="load-bar" id="loadBar" role="progressbar" aria-label="Loading the model" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div>
+        </div>
+      </div>
+      <button id="snap" class="btn" hidden>Save a card</button>
+      </div>
+      <div class="toolbar">
+        <div class="models" id="models" role="radiogroup" aria-label="Model"></div>
+        <label class="switch"><input type="checkbox" id="smooth" checked><span></span>Smoothing</label>
+        <label class="switch"><input type="checkbox" id="showCrops"><span></span>Model input</label>
+        <span class="stats" id="stats"></span>
+      </div>
+    </div>
+  </main>
+
+  <div class="strip">
+    <div class="moods" id="moods" role="group" aria-label="Try an expression"></div>
+    <canvas class="ribbon" id="ribbon" role="img" aria-label="Your emotions over the last 60 seconds" hidden></canvas>
   </div>
-  <a class="gh" href="https://github.com/tegemenozyurek/emotionDetecter" target="_blank" rel="noopener">GitHub ↗</a>
-</header>
+</div>
 
-<main class="layout">
-  <section class="stage card">
-    <div class="toolbar">
-      <div class="models" id="models" role="radiogroup" aria-label="Model"></div>
-      <span class="stats" id="stats">loading…</span>
+<section class="band" id="video-analysis">
+  <div class="wrap">
+    <div class="head">
+      <h2>Drop in a video, get everyone's emotions over time</h2>
+      <p>Each person is tracked separately. Click a timeline to jump to that moment, or export every frame.</p>
     </div>
-
-    <div class="viewport" id="viewport">
-      <video id="video" playsinline muted></video>
-      <canvas id="still" hidden></canvas>
-      <canvas id="overlay"></canvas>
-      <div class="empty" id="empty">
-        <div class="empty-icon">🙂</div>
-        <p>Turn on your camera or drop a photo here.</p>
-        <p class="muted">Everything runs on this device. No image or video is uploaded.</p>
+    <div class="va">
+      <div class="va-side">
+        <label class="drop" id="vaDrop" for="vaFile"><b id="vaName">Choose a video</b><span id="vaHint">or drop one here</span></label>
+        <input type="file" id="vaFile" class="visually-hidden" accept="video/*">
+        <video id="vaPreview" class="va-preview" controls playsinline hidden></video>
+        <label class="va-opt" for="vaRate">Frames per second
+          <select id="vaRate"><option value="2">2 (fast)</option><option value="5" selected>5</option><option value="10">10 (detailed)</option></select>
+        </label>
+        <label class="switch"><input type="checkbox" id="vaThorough"><span></span>Find small, far-away faces (slower)</label>
+        <button class="btn solid" id="vaAnalyze" disabled>Analyse</button>
       </div>
-    </div>
-
-    <div class="controls">
-      <button id="camera" class="btn primary" disabled>Start camera</button>
-      <label class="btn" for="file">Upload photo</label>
-      <input type="file" id="file" accept="image/*" hidden>
-      <span class="spacer"></span>
-      <label class="switch"><input type="checkbox" id="smooth" checked><span></span>Smoothing</label>
-      <label class="switch"><input type="checkbox" id="showCrops"><span></span>Model input</label>
-    </div>
-  </section>
-
-  <aside class="panel card">
-    <div class="verdict" id="verdict">
-      <div class="verdict-emoji">·</div>
-      <div>
-        <div class="verdict-label">No face yet</div>
-        <div class="verdict-sub">Waiting for a camera or a photo</div>
-      </div>
-    </div>
-    <ul class="bars" id="bars"></ul>
-    <div class="people" id="people" hidden></div>
-    <div class="crops" id="crops" hidden>
-      <div class="crops-title">What the model sees</div>
-      <div class="crops-row" id="cropsRow"></div>
-    </div>
-  </aside>
-</main>
-
-<section class="games" id="games">
-  <div class="games-head">
-    <h2>Games</h2>
-    <div class="game-tabs" role="tablist">
-      <button class="game-tab" role="tab" data-game="dino">🦖 Reaction Dino</button>
-      <button class="game-tab" role="tab" data-game="actor">🎭 Actor Game</button>
-    </div>
-  </div>
-
-  <div class="game card" id="game-dino">
-    <p class="game-intro">You are the cube. It runs on its own: <b>smile</b> to jump over cacti, <b>look surprised</b> to duck under birds.</p>
-    <div class="game-body">
-      <canvas id="dinoCanvas" class="game-canvas"></canvas>
-      <div class="game-side">
-        <div class="cam"><video id="dinoCam" playsinline muted></video><canvas id="dinoCamOverlay"></canvas></div>
-        <div class="game-meter"><span class="label">😄 jump</span><span class="track"><span id="dinoSmile"></span></span></div>
-        <div class="game-meter"><span class="label">😮 duck</span><span class="track"><span id="dinoSurprise"></span></span></div>
-        <div class="game-hint" id="dinoHint"></div>
-        <button class="btn primary" id="dinoStart">Start</button>
+      <div class="va-main">
+        <div class="va-status" id="vaStatus" role="status">Example with made-up data. Choose a video to see yours.</div>
+        <div class="va-progress" id="vaTrack" hidden><span id="vaProgress"></span></div>
+        <div class="va-results" id="vaResults"></div>
+        <div class="va-axis" id="vaAxis"></div>
+        <div class="va-export" id="vaExport" hidden>
+          <button class="btn" id="vaCsv">Download CSV (every frame)</button>
+          <button class="btn" id="vaJson">Download JSON (summary)</button>
+        </div>
       </div>
     </div>
   </div>
+</section>
 
-  <div class="game card" id="game-actor">
-    <p class="game-intro">An emotion appears, you act it for 3 seconds, and the model scores how convincing you were. 5 rounds, 100 points each.</p>
-    <div class="game-body">
-      <div class="actor-stage" id="actorStage">
-        <div class="actor-emoji">🎭</div>
-        <div class="actor-target">Ready for your close-up?</div>
-        <div class="actor-best" id="actorBest"></div>
+<section class="band mood" id="games">
+  <div class="wrap">
+    <div class="head">
+      <h2>Two games you play with your face</h2>
+      <div class="game-tabs" role="tablist" aria-label="Games">
+        <button class="game-tab" role="tab" id="tab-dino" aria-controls="game-dino" data-game="dino">Reaction Dino</button>
+        <button class="game-tab" role="tab" id="tab-actor" aria-controls="game-actor" data-game="actor">Actor Game</button>
       </div>
-      <div class="game-side">
-        <div class="cam"><video id="actorCam" playsinline muted></video><canvas id="actorCamOverlay"></canvas></div>
-        <button class="btn primary" id="actorStart">Start</button>
+    </div>
+
+    <div class="game" id="game-dino" role="tabpanel" aria-labelledby="tab-dino">
+      <p class="game-intro"><b>Smile</b> to jump over cacti. <b>Look surprised</b> to duck under birds. Your face is the cube.</p>
+      <div class="game-body">
+        <div class="dino">
+          <canvas id="dinoCanvas" class="game-canvas"></canvas>
+          <div class="dino-score"><span id="dinoScore">0</span><small id="dinoBest"></small></div>
+          <div class="dino-msg" id="dinoMsg"></div>
+        </div>
+        <div class="game-side">
+          <div class="cam"><video id="dinoCam" playsinline muted></video><canvas id="dinoCamOverlay"></canvas></div>
+          <div class="game-meter"><span>Jump</span><span class="track"><span id="dinoSmile"></span></span></div>
+          <div class="game-meter"><span>Duck</span><span class="track"><span id="dinoSurprise"></span></span></div>
+          <button class="btn solid" id="dinoStart">Start</button>
+          <div class="game-hint" id="dinoHint" role="status"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="game" id="game-actor" role="tabpanel" aria-labelledby="tab-actor">
+      <p class="game-intro">You get an emotion and 3 seconds to act it. The model scores how convincing you were: 5 rounds, 100 points each.</p>
+      <div class="game-body">
+        <div class="actor-stage" id="actorStage"></div>
+        <div class="game-side">
+          <div class="cam"><video id="actorCam" playsinline muted></video><canvas id="actorCamOverlay"></canvas></div>
+          <button class="btn solid" id="actorStart">Start</button>
+        </div>
       </div>
     </div>
   </div>
 </section>
 
-<section class="games" id="video-analysis">
-  <div class="games-head"><h2>Video analysis</h2></div>
-  <div class="game card active">
-    <p class="game-intro">Pick a video from your device. Every person in it is tracked and you get how long each one
-      showed each emotion, with a timeline. The video is analysed in this tab and never uploaded.</p>
-    <div class="va-controls">
-      <label class="btn" for="vaFile">Choose a video</label>
-      <input type="file" id="vaFile" accept="video/*" hidden>
-      <label class="va-opt">Frames per second
-        <select id="vaRate"><option value="2">2 (fast)</option><option value="5" selected>5</option><option value="10">10 (detailed)</option></select>
-      </label>
-      <label class="switch"><input type="checkbox" id="vaThorough"><span></span>Find small, far-away faces (slower)</label>
-      <button class="btn primary" id="vaAnalyze" disabled>Analyse</button>
-    </div>
-    <div class="va-progress"><span id="vaProgress"></span></div>
-    <div class="game-hint va-status" id="vaStatus">No video chosen yet.</div>
-    <video id="vaPreview" class="va-preview" controls playsinline hidden></video>
-    <div class="va-legend" id="vaLegend" hidden></div>
-    <div class="va-results" id="vaResults"></div>
-    <div class="va-export" id="vaExport" hidden>
-      <button class="btn" id="vaCsv">Download CSV (every frame)</button>
-      <button class="btn" id="vaJson">Download JSON (summary)</button>
-    </div>
+<section class="band" id="how">
+  <div class="wrap">
+    <div class="head"><h2>What happens to every frame</h2>
+      <p>All four steps run on your own device, many times a second.</p></div>
+    <ol class="steps">
+      <li><div class="pic" id="picFind"></div><h3>Find</h3><p>MediaPipe locates each face. A second model and a small CNN I trained throw out pets, cartoons and emoji.</p></li>
+      <li><div class="pic" id="picAlign"></div><h3>Align</h3><p>Eyes, nose and mouth are moved onto one template, with the same math as in training.</p></li>
+      <li><div class="pic" id="picRead"></div><h3>Read</h3><p>An 11-million-parameter ResNet looks at a 64×64 grey crop and scores seven emotions.</p></li>
+      <li><div class="pic" id="picSmooth"></div><h3>Steady</h3><p>Scores are averaged per person over time, so one noisy frame can't flip the label.</p></li>
+    </ol>
   </div>
 </section>
 
-<section class="about" id="about">
-  <details class="fold">
-  <summary><span>How it works</span><span class="chev" aria-hidden="true">›</span></summary>
-  <ol class="pipeline">
-    <li><b>Detect</b><span>MediaPipe finds faces, eyes, nose and mouth</span></li>
-    <li><b>Align</b><span>each face is rotated and scaled onto one template</span></li>
-    <li><b>Classify</b><span>a CNN trained from scratch scores 7 emotions</span></li>
-    <li><b>Smooth</b><span>faces are tracked and their scores averaged over time</span></li>
-  </ol>
-  </details>
+<section class="band ink" id="results">
+  <div class="wrap">
+    <div class="head">
+      <h2>From 66.8% to 89.2% in four models</h2>
+      <p>Accuracy on the same test faces. FER+ is the fairest column: eDv1.0 also trained on RAF&#8209;DB's training split and on webcam-like distortions.</p>
+    </div>
+    <div class="scores" id="scores"></div>
 
-  <details class="fold">
-  <summary><span>Models</span><span class="chev" aria-hidden="true">›</span></summary>
-  <div class="model-cards" id="modelCards"></div>
-  <div class="charts" id="charts"></div>
-  </details>
+    <h3 class="recall-title">Happy is easy. Fear and disgust are still hard.</h3>
+    <p class="recall-sub">Share of each emotion that eDv1.0 recognises, on both test sets together.</p>
+    <div class="recall" id="recall"></div>
+  </div>
 </section>
 
-<footer>
-  Models trained from scratch on FER+ and RAF-DB ·
-  <a href="https://github.com/tegemenozyurek/emotionDetecter" target="_blank" rel="noopener">source &amp; results</a>
-  <p class="note">A non-commercial learning project. Images and video are processed only on your device and are never uploaded or stored.
-  Predictions are a model's guess about a facial expression, not a judgement of how someone feels.</p>
+<section class="band mood turn">
+  <div class="wrap">
+    <h2>Your turn.</h2>
+    <button class="btn solid" id="again">Start camera</button>
+  </div>
+</section>
+
+<footer class="band foot">
+  <div class="wrap">
+    <p>A non-commercial learning project by <a href="https://github.com/tegemenozyurek" target="_blank" rel="noopener">tegemenozyurek</a>, trained on FER+ and RAF-DB.
+      <a href="https://github.com/tegemenozyurek/emotionDetecter" target="_blank" rel="noopener">Read the code and full results</a>.</p>
+    <p>A prediction is a guess about a facial expression, not a judgement of how someone feels.</p>
+  </div>
 </footer>
 
-<script type="module" src="app.js?v=11"></script>
-<script type="module" src="games.js?v=11"></script>
-<script type="module" src="video.js?v=11"></script>
+<div class="pill" id="loadPill" role="status" hidden></div>
+
+<dialog id="card" aria-label="Your card">
+  <img id="cardImg" alt="Your photo with the emotion the model read">
+  <div class="actions"><a class="btn solid" id="cardSave" download="my-face.png">Download image</a><button class="btn" id="cardClose">Close</button></div>
+</dialog>
+
+<script type="module" src="app.js?v=13"></script>
+<script type="module" src="games.js?v=13"></script>
+<script type="module" src="video.js?v=13"></script>
 </body>
 </html>

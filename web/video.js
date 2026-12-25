@@ -2,8 +2,7 @@
 // The video is decoded and analysed in this browser tab; nothing is uploaded.
 
 const $ = (id) => document.getElementById(id);
-const COLORS = { angry: "#e34948", disgust: "#1baf7a", fear: "#4a3aa7", happy: "#eda100",
-  neutral: "#2a78d6", sad: "#8a94a6", surprise: "#e87ba4", unsure: "#3b4252" };
+import { COLORS, faceSVG } from "./faces.js?v=13";
 const MAX_WIDTH = 1280;   // frames are scaled down to this width before analysis
 const MAX_GAP_S = 2.0;    // a person missing for longer than this starts a new track
 const job = { id: 0, url: null, result: null };
@@ -61,6 +60,10 @@ function thumbnail(canvas, box) {
 async function analyze() {
   const id = ++job.id;
   const ed = window.emotionDetecter;
+  $("vaTrack").hidden = false;
+  if (!ed.state.model) $("vaStatus").textContent = "Loading the model…";
+  while (!ed.state.model) await sleep(200);
+  if (id !== job.id) return;
   const emotions = ed.state.manifest.emotions;
   const fps = Number($("vaRate").value);
   const thorough = $("vaThorough").checked;
@@ -93,7 +96,7 @@ async function analyze() {
     const done = Math.min(1, (t + step) / video.duration);
     const eta = (performance.now() - started) / done * (1 - done) / 1000;
     $("vaProgress").style.width = `${(done * 100).toFixed(1)}%`;
-    $("vaStatus").textContent = `Analysing ${fmt(t)} / ${fmt(video.duration)} · ${people.length} people so far · about ${Math.ceil(eta)} s left`;
+    $("vaStatus").textContent = `Analysing ${fmt(t)} / ${fmt(video.duration)} , ${people.length} ${people.length === 1 ? "person" : "people"} so far, about ${Math.ceil(eta)} s left`;
     await sleep(0);  // keep the page responsive
   }
 
@@ -101,8 +104,9 @@ async function analyze() {
   const kept = people.filter((p) => p.samples.length >= Math.max(3, fps));
   kept.forEach((p, i) => { p.n = i + 1; });
   job.result = { people: kept, step, duration: video.duration, emotions, fps, frames, rejected };
-  $("vaStatus").textContent = `Done: ${frames} frames analysed in ${((performance.now() - started) / 1000).toFixed(0)} s · ` +
-    `${kept.length} ${kept.length === 1 ? "person" : "people"} · ${rejected} non-face detections ignored`;
+  $("vaStatus").textContent = `Done: ${frames} frames analysed in ${((performance.now() - started) / 1000).toFixed(0)} s. ` +
+    `${kept.length} ${kept.length === 1 ? "person" : "people"} found, ${rejected} non-face detections ignored.`;
+  $("vaTrack").hidden = true;
   $("vaAnalyze").textContent = "Analyse again";
   $("vaExport").hidden = !kept.length;
   render(job.result);
@@ -110,7 +114,7 @@ async function analyze() {
 
 function render({ people, step, duration, emotions }) {
   const labels = [...emotions, "unsure"];
-  $("vaResults").innerHTML = people.length ? "" : `<p class="game-intro">No faces found in this video.</p>`;
+  $("vaResults").innerHTML = people.length ? "" : `<p>No faces found in this video. Try more frames per second, or turn on the search for small faces.</p>`;
   for (const p of people) {
     const seconds = Object.fromEntries(labels.map((e) => [e, 0]));
     for (const s of p.samples) seconds[s.emotion] += step;
@@ -120,34 +124,34 @@ function render({ people, step, duration, emotions }) {
     const card = document.createElement("div");
     card.className = "va-person";
     card.innerHTML =
-      `<div class="va-head"><img src="${p.thumb}" alt="Person ${p.n}"><div>` +
-      `<div class="va-name">Person ${p.n}</div>` +
-      `<div class="va-sub">on screen ${fmt(onScreen)} · mostly <b>${dominant}</b></div></div></div>` +
-      `<div class="va-stack">${ranked.map((e) => `<span style="width:${(seconds[e] / onScreen * 100).toFixed(2)}%;` +
-        `background:${COLORS[e]}" title="${e}: ${seconds[e].toFixed(1)} s"></span>`).join("")}</div>` +
-      `<table class="va-table">${ranked.map((e) => `<tr><td><i style="background:${COLORS[e]}"></i>${e}</td>` +
-        `<td>${seconds[e].toFixed(1)} s</td><td>${(seconds[e] / onScreen * 100).toFixed(1)}%</td></tr>`).join("")}</table>` +
-      `<canvas class="va-timeline" title="Click to jump to that moment"></canvas>`;
+      `<div class="va-head"><img src="${p.thumb}" alt=""><div>` +
+      `<div class="va-name">Person ${p.n}, mostly ${dominant}</div>` +
+      `<div class="va-sub">On screen for ${fmt(onScreen)}</div></div></div>` +
+      `<canvas class="va-timeline" role="img" aria-label="Emotions of person ${p.n} over time"></canvas>` +
+      `<div class="va-shares">${ranked.map((e) => `<span><i style="background:${COLORS[e]}"></i><b>${e}</b> ` +
+        `${(seconds[e] / onScreen * 100).toFixed(0)}% (${seconds[e].toFixed(1)} s)</span>`).join("")}</div>`;
     $("vaResults").append(card);
     drawTimeline(card.querySelector("canvas"), p, step, duration);
   }
-  $("vaLegend").innerHTML = labels.map((e) => `<span><i style="background:${COLORS[e]}"></i>${e}</span>`).join("");
-  $("vaLegend").hidden = !people.length;
+  $("vaAxis").innerHTML = people.length ? [0, 0.25, 0.5, 0.75, 1].map((f) => `<span>${fmt(duration * f)}</span>`).join("") : "";
 }
 
 function drawTimeline(canvas, person, step, duration) {
-  const w = canvas.clientWidth || 600, h = 18, dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 600, h = 52, dpr = window.devicePixelRatio || 1;
   canvas.width = w * dpr;
   canvas.height = h * dpr;
   const ctx = canvas.getContext("2d");
   ctx.scale(dpr, dpr);
-  ctx.fillStyle = "rgba(148, 163, 184, 0.15)";
-  ctx.fillRect(0, 0, w, h);
   for (const s of person.samples) {
     ctx.fillStyle = COLORS[s.emotion];
     ctx.fillRect((s.t / duration) * w, 0, Math.max(1, (step / duration) * w + 0.5), h);
   }
+  if (job.url && !$("vaPreview").hidden) {  // where the preview video is right now
+    ctx.fillStyle = "#161616";
+    ctx.fillRect(($("vaPreview").currentTime / duration) * w - 1.5, 0, 3, h);
+  }
   canvas.onclick = (e) => {
+    if (!job.url) return;  // the example has no video
     const r = canvas.getBoundingClientRect();
     $("vaPreview").currentTime = ((e.clientX - r.left) / r.width) * duration;
     $("vaPreview").play();
@@ -183,22 +187,51 @@ function exportResults(kind) {
   }
 }
 
-$("vaFile").addEventListener("change", () => {
-  const file = $("vaFile").files[0];
+function redraw() {
+  if (!job.result) return;
+  document.querySelectorAll(".va-timeline").forEach((c, i) => drawTimeline(c, job.result.people[i], job.result.step, job.result.duration));
+}
+new ResizeObserver(redraw).observe($("vaResults"));
+$("vaPreview").addEventListener("timeupdate", redraw);
+
+// Until a video is chosen, show what a result looks like.
+function showExample() {
+  const story = (parts) => parts.flatMap(([emotion, from, to]) =>
+    Array.from({ length: Math.round((to - from) * 5) }, (_, i) => ({ t: from + i / 5, emotion, probs: [], confidence: 1 })));
+  const thumb = (e) => "data:image/svg+xml," + encodeURIComponent(faceSVG(e).replace("<clipPath", `<rect x="-100" y="-100" width="200" height="200" fill="${COLORS[e]}"/><clipPath`));
+  job.result = { step: 0.2, duration: 48, emotions: Object.keys(COLORS).filter((e) => e !== "unsure"), people: [
+    { n: 1, thumb: thumb("happy"), samples: story([["neutral", 0, 7], ["happy", 7, 19], ["surprise", 19, 23], ["happy", 23, 37], ["neutral", 37, 41], ["happy", 41, 48]]) },
+    { n: 2, thumb: thumb("angry"), samples: story([["neutral", 5, 13], ["angry", 13, 27], ["disgust", 27, 31], ["angry", 31, 38], ["sad", 38, 44]]) },
+  ] };
+  render(job.result);
+}
+showExample();
+
+function openVideo(file) {
   if (!file) return;
   job.id++;  // stop any running analysis
   if (job.url) URL.revokeObjectURL(job.url);
   job.url = URL.createObjectURL(file);
+  job.result = null;
+  $("vaName").textContent = file.name;
+  $("vaHint").textContent = "Choose another video";
+  $("vaDrop").classList.add("small");
+  $("vaTrack").hidden = true;
+  $("vaAxis").innerHTML = "";
   $("vaPreview").src = job.url;
   $("vaPreview").hidden = false;
   $("vaAnalyze").disabled = false;
   $("vaAnalyze").textContent = "Analyse";
   $("vaResults").innerHTML = "";
-  $("vaLegend").hidden = true;
   $("vaExport").hidden = true;
-  $("vaStatus").textContent = `${file.name} · ready`;
+  $("vaStatus").textContent = "Ready. Press Analyse to start.";
   $("vaProgress").style.width = "0%";
-});
-$("vaAnalyze").addEventListener("click", () => analyze().catch((e) => { $("vaStatus").textContent = `Error: ${e.message}`; }));
+}
+$("vaFile").addEventListener("change", () => openVideo($("vaFile").files[0]));
+const drop = $("vaDrop");
+drop.addEventListener("dragover", (e) => { e.preventDefault(); drop.classList.add("dragging"); });
+drop.addEventListener("dragleave", () => drop.classList.remove("dragging"));
+drop.addEventListener("drop", (e) => { e.preventDefault(); drop.classList.remove("dragging"); openVideo(e.dataTransfer.files[0]); });
+$("vaAnalyze").addEventListener("click", () => analyze().catch((e) => { $("vaTrack").hidden = true; $("vaStatus").textContent = `Error: ${e.message}`; }));
 $("vaCsv").addEventListener("click", () => exportResults("csv"));
 $("vaJson").addEventListener("click", () => exportResults("json"));

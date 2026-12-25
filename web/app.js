@@ -2,6 +2,7 @@
 // Everything runs in the browser; no frame ever leaves the device.
 import { FaceDetector, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.0/vision_bundle.mjs";
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.all.min.mjs";
+import { COLORS, INK, LiveFace, blend, drawFace, faceSVG, reducedMotion } from "./faces.js?v=13";
 
 const MEDIAPIPE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.0/wasm";
 const DETECTOR_MODEL =
@@ -23,10 +24,12 @@ const LANDMARKER_MODEL =
 
 const $ = (id) => document.getElementById(id);
 const ui = {
-  video: $("video"), still: $("still"), overlay: $("overlay"), viewport: $("viewport"), empty: $("empty"),
+  video: $("video"), still: $("still"), overlay: $("overlay"), viewport: $("viewport"), notice: $("notice"),
   camera: $("camera"), file: $("file"), smooth: $("smooth"), showCrops: $("showCrops"), stats: $("stats"),
-  models: $("models"), verdict: $("verdict"), bars: $("bars"), crops: $("crops"), cropsRow: $("cropsRow"),
-  people: $("people"),
+  models: $("models"), bars: $("bars"), crops: $("crops"), cropsRow: $("cropsRow"), people: $("people"),
+  live: $("live"), intro: $("intro"), readout: $("readout"), word: $("word"), sub: $("sub"), snap: $("snap"),
+  moods: $("moods"), ribbon: $("ribbon"), loading: $("loading"), loadText: $("loadText"), loadBar: $("loadBar"),
+  loadPct: $("loadPct"), loadNote: $("loadNote"), pill: $("loadPill"),
 };
 const state = {
   manifest: null, model: null, sessions: new Map(), detectors: {}, mode: "idle", stream: null,
@@ -122,15 +125,60 @@ export function extractFace(source, keypoints, model) {
 
 // ---------------------------------------------------------------- model
 
-async function loadSession(entry) {
+// Download a model file, reporting how much has arrived.
+async function download({ file: url, bytes: total }, onProgress) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} could not be downloaded (${res.status})`);
+  const reader = res.body.getReader(), parts = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    parts.push(value);
+    got += value.length;
+    onProgress(got, total || got);
+  }
+  const bytes = new Uint8Array(got);
+  let at = 0;
+  for (const part of parts) { bytes.set(part, at); at += part.length; }
+  return bytes;
+}
+
+// The loading card on the stage, and a small copy of it for people who have scrolled away.
+function showLoading(title, note = "", share = 0) {
+  const pct = `${Math.round(Math.min(1, share) * 100)}%`;
+  ui.live.toggleAttribute("data-loading", Boolean(title));
+  ui.loading.hidden = !title;
+  ui.pill.hidden = !title || state.stageVisible !== false;
+  if (!title) return;
+  ui.live.style.setProperty("--load", pct);
+  ui.loadPct.textContent = pct;
+  ui.loadText.textContent = title;
+  ui.loadNote.textContent = note;
+  ui.loadBar.setAttribute("aria-valuenow", parseInt(pct, 10));
+  ui.pill.textContent = `${title}, ${pct}`;
+}
+const mb = (n) => (n / 1e6).toFixed(0);
+
+// First visit: the emotion model is most of the wait, the face finder's four parts are the rest.
+const boot = { got: 0, total: 1, parts: 0 };
+function showBoot() {
+  if (state.ready) return;
+  const share = 0.85 * Math.min(1, boot.got / boot.total) + 0.15 * (boot.parts / 4);
+  const note = boot.got < boot.total ? `${mb(boot.got)} of ${mb(boot.total)} MB. Next time it opens much faster.` : "Downloaded. Starting it up.";
+  showLoading("Waking up the model", note, Math.min(0.99, share));
+}
+
+async function loadSession(entry, onProgress) {
   if (!state.sessions.has(entry.version)) {
+    const bytes = await download(entry, onProgress);
     let session, backend = "WebGPU";
     try {
       if (!navigator.gpu) throw new Error("no WebGPU");
-      session = await ort.InferenceSession.create(entry.file, { executionProviders: ["webgpu"] });
+      session = await ort.InferenceSession.create(bytes, { executionProviders: ["webgpu"] });
     } catch {
       backend = "WASM";
-      session = await ort.InferenceSession.create(entry.file, { executionProviders: ["wasm"] });
+      session = await ort.InferenceSession.create(bytes, { executionProviders: ["wasm"] });
     }
     state.sessions.set(entry.version, { session, backend });
   }
@@ -375,6 +423,7 @@ async function processFrame(source, width, height, detections, mirrored, smooth,
     } }));
   }
   if (source === ui.video || source === ui.still) drawOverlay(faces, width, height, mirrored);
+  recordMood(faces[0]?.track, now);
   renderPanel(faces[0]?.track, faces.length);
   renderPeople(faces);
   renderCrops(crops, model.size);
@@ -385,7 +434,7 @@ async function processFrame(source, width, height, detections, mirrored, smooth,
 async function cameraLoop(id) {
   if (id !== state.loopId || state.mode !== "camera" || !state.source) return;
   const v = state.source;
-  if (v.readyState >= 2 && !state.busy) {
+  if (state.ready && v.readyState >= 2 && !state.busy) {
     state.busy = true;
     try {
       const result = state.detectors.video.detectForVideo(v, performance.now());
@@ -432,10 +481,11 @@ async function analyzeStill(canvas, { thorough = true } = {}) {
 // ---------------------------------------------------------------- drawing
 
 function setAspect(w, h) {
-  ui.viewport.style.aspectRatio = `${w} / ${h}`;
+  ui.live.style.setProperty("--ratio", (w / h).toFixed(4));
 }
 
 function drawOverlay(faces, width, height, mirrored) {
+  state.lastOverlay = [faces, width, height, mirrored];
   const rect = ui.overlay.getBoundingClientRect();
   const dpr = window.devicePixelRatio || 1;
   ui.overlay.width = Math.round(rect.width * dpr);
@@ -445,72 +495,71 @@ function drawOverlay(faces, width, height, mirrored) {
   ctx.clearRect(0, 0, rect.width, rect.height);
   const scale = Math.min(rect.width / width, rect.height / height);
   const ox = (rect.width - width * scale) / 2, oy = (rect.height - height * scale) / 2;
-  const { emotions, emoji } = state.manifest;
+  const { emotions } = state.manifest;
 
   for (const face of faces) {
     let [x, y, w, h] = face.box;
     if (mirrored) x = width - x - w;
     x = ox + x * scale; y = oy + y * scale; w *= scale; h *= scale;
-    const grad = ctx.createLinearGradient(x, y, x + w, y + h);
-    grad.addColorStop(0, "#8b5cf6");
-    grad.addColorStop(1, "#06b6d4");
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = grad;
+    const p = face.track.probs, top = topOf(p);
+    const color = COLORS[face.track.unsure ? "neutral" : emotions[top]];
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, 14);
+    ctx.roundRect(x, y, w, h, Math.min(w, h) * 0.2);
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = "rgba(22, 22, 22, 0.35)";
+    ctx.stroke();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = color;
     ctx.stroke();
 
-    const p = face.track.probs, top = p.indexOf(Math.max(...p));
-    const who = faces.length > 1 ? `#${personNumber(face.track)} ` : "";
-    const label = face.track.unsure ? `${who}❔ unsure` : `${who}${emoji[top]} ${emotions[top]} ${Math.round(p[top] * 100)}%`;
-    ctx.font = "600 15px -apple-system, BlinkMacSystemFont, Inter, sans-serif";
-    const tw = ctx.measureText(label).width + 20, th = 28;
+    const who = faces.length > 1 ? `${personNumber(face.track)}  ` : "";
+    const label = face.track.unsure ? `${who}Unsure` : `${who}${cap(emotions[top])} ${Math.round(p[top] * 100)}%`;
+    ctx.font = "700 16px Figtree, system-ui, sans-serif";
+    const tw = ctx.measureText(label).width + 22, th = 30;
+    const lx = Math.max(4, Math.min(x, rect.width - tw - 4));
     const ly = y - th - 8 >= 0 ? y - th - 8 : y + 8;
-    ctx.fillStyle = "rgba(15, 23, 42, 0.82)";
+    ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.roundRect(x, ly, tw, th, 999);
+    ctx.roundRect(lx, ly, tw, th, 10);
     ctx.fill();
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = INK;
     ctx.textBaseline = "middle";
-    ctx.fillText(label, x + 10, ly + th / 2 + 1);
+    ctx.fillText(label, lx + 11, ly + th / 2 + 1);
   }
 }
 
+const topOf = (p) => p.indexOf(Math.max(...p));
+const cap = (t) => t[0].toUpperCase() + t.slice(1);
+
 function buildBars() {
-  const { emotions, emoji } = state.manifest;
-  ui.bars.innerHTML = "";
-  emotions.forEach((e, i) => {
-    const li = document.createElement("li");
-    li.innerHTML = `<span>${emoji[i]}</span><span class="name">${e}</span>` +
-      `<span class="track"><span class="fill"></span></span><span class="value">0%</span>`;
-    ui.bars.append(li);
-  });
+  ui.bars.innerHTML = state.manifest.emotions.map((e) => `<li><span class="name">${e}</span>` +
+    `<span class="track"><span class="fill"></span></span><span class="value">0%</span></li>`).join("");
 }
 
 function renderPanel(track, nFaces) {
-  const { emotions, emoji } = state.manifest;
-  const rows = ui.bars.children;
+  const { emotions } = state.manifest;
+  const rows = [...ui.bars.children];
   if (!track) {
     for (const li of rows) {
       li.classList.remove("best");
       li.querySelector(".fill").style.width = "0%";
       li.querySelector(".value").textContent = "–";
     }
-    ui.verdict.innerHTML = `<div class="verdict-emoji">·</div><div><div class="verdict-label">No face</div>` +
-      `<div class="verdict-sub">Look at the camera, or try another photo</div></div>`;
+    mirror.set("neutral");
+    ui.word.textContent = "No face";
+    ui.sub.textContent = state.mode === "photo" ? "Try a photo with a clearer view of the face" : "Look at the camera";
     return;
   }
-  const p = track.probs, top = p.indexOf(Math.max(...p));
-  [...rows].forEach((li, i) => {
+  const p = track.probs, top = topOf(p);
+  mirror.set(blend(p, emotions));
+  rows.forEach((li, i) => {
     li.classList.toggle("best", i === top);
     li.querySelector(".fill").style.width = `${(p[i] * 100).toFixed(1)}%`;
     li.querySelector(".value").textContent = `${Math.round(p[i] * 100)}%`;
   });
-  const others = nFaces > 1 ? ` · person #${personNumber(track)}, largest of ${nFaces}` : "";
-  const unsure = track.unsure ? " · unsure (head turned or unclear)" : "";
-  ui.verdict.innerHTML = `<div class="verdict-emoji">${track.unsure ? "❔" : emoji[top]}</div><div>` +
-    `<div class="verdict-label">${emotions[top]}</div>` +
-    `<div class="verdict-sub">${Math.round(p[top] * 100)}% confident · ${state.model.version}${others}${unsure}</div></div>`;
+  ui.word.textContent = track.unsure ? "Unsure" : cap(emotions[top]);
+  const others = nFaces > 1 ? `, person ${personNumber(track)} of ${nFaces}` : "";
+  ui.sub.textContent = track.unsure ? "Face the camera, or show it more clearly" : `${Math.round(p[top] * 100)}% confident${others}`;
 }
 
 // Stable, small person numbers (1, 2, 3 …) for the tracks currently on screen.
@@ -527,19 +576,109 @@ function personNumber(track) {
 
 // With more than one person on screen, list everyone with their current emotion.
 function renderPeople(faces) {
-  const { emotions, emoji } = state.manifest;
+  const { emotions } = state.manifest;
   ui.people.hidden = faces.length < 2;
   if (faces.length < 2) return;
-  ui.people.innerHTML = `<div class="crops-title">Everyone on screen</div>` + faces
+  const html = faces
     .map((f) => [personNumber(f.track), f.track])
     .sort((p, q) => p[0] - q[0])
     .map(([n, t]) => {
-      const top = t.probs.indexOf(Math.max(...t.probs));
-      return `<div class="person"><span class="person-n">#${n}</span>` +
-        `<span class="person-e">${t.unsure ? "❔" : emoji[top]}</span>` +
-        `<span class="person-l">${t.unsure ? "unsure" : emotions[top]}</span>` +
-        `<span class="person-v">${t.unsure ? "" : Math.round(t.probs[top] * 100) + "%"}</span></div>`;
+      const e = t.unsure ? "unsure" : emotions[topOf(t.probs)];
+      return `<div class="person"><i style="background:${COLORS[t.unsure ? "neutral" : e]}">${faceSVG(e, { id: `p${n}` })}</i>${n} ${cap(e)}</div>`;
     }).join("");
+  if (html !== state.peopleHtml) ui.people.innerHTML = state.peopleHtml = html;
+}
+
+// ---------------------------------------------------------------- page mood + the last 60 seconds
+
+const RIBBON_MS = 60000, MOOD_HOLD_MS = 350;
+const bigface = new LiveFace($("bigface"), "asleep");
+const mirror = new LiveFace($("mirror"), "neutral");
+const mood = { shown: "happy", next: null, since: 0, history: [], idle: "happy", picked: false };
+
+function setMood(name) {
+  mood.shown = name;
+  document.documentElement.style.setProperty("--mood", COLORS[name]);
+  document.querySelector('meta[name="theme-color"]').content = COLORS[name];
+}
+
+// The page only changes colour once an emotion has held for a moment, so it never flickers.
+function recordMood(track, now) {
+  const e = !track ? null : track.unsure ? "neutral" : state.manifest.emotions[topOf(track.probs)];
+  if (state.mode === "camera") {
+    mood.history.push({ t: now, e });
+    while (mood.history.length && now - mood.history[0].t > RIBBON_MS) mood.history.shift();
+    drawRibbon(now);
+  }
+  if (!e || e === mood.shown) { mood.next = null; return; }
+  if (mood.next !== e) { mood.next = e; mood.since = now; }
+  if (state.mode === "photo" || now - mood.since > MOOD_HOLD_MS) setMood(e);
+}
+
+function drawRibbon(now) {
+  const c = ui.ribbon, w = c.clientWidth, h = c.clientHeight, dpr = window.devicePixelRatio || 1;
+  if (!w) return;
+  if (c.width !== Math.round(w * dpr)) { c.width = Math.round(w * dpr); c.height = Math.round(h * dpr); }
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const x = (t) => w - ((now - t) / RIBBON_MS) * w;
+  mood.history.forEach((s, i) => {
+    if (!s.e) return;
+    const end = Math.min(mood.history[i + 1]?.t ?? now, s.t + 500);
+    ctx.fillStyle = COLORS[s.e];
+    ctx.fillRect(x(s.t), 0, x(end) - x(s.t) + 0.7, h);
+  });
+  ctx.fillStyle = INK;
+  ctx.font = "600 14px Figtree, system-ui, sans-serif";
+  ctx.textBaseline = "middle";
+  ctx.fillText("Your last 60 seconds", 20, h / 2);
+}
+
+function showIdleMood(name) {
+  mood.idle = name;
+  bigface.set(name);
+  setMood(name);
+}
+
+function buildMoods() {
+  for (const e of state.manifest.emotions) {
+    const b = document.createElement("button");
+    b.className = "mood-btn";
+    b.style.background = COLORS[e];
+    b.innerHTML = `${faceSVG(e)}<span>${e}</span>`;
+    b.setAttribute("aria-label", `Show ${e}`);
+    b.addEventListener("click", () => { mood.picked = true; showIdleMood(e); });
+    b.addEventListener("pointerenter", (ev) => { if (ev.pointerType === "mouse") { mood.picked = true; showIdleMood(e); } });
+    ui.moods.append(b);
+  }
+  setInterval(() => {  // until someone picks one, the start screen walks through the seven expressions
+    if (!state.ready || mood.picked || reducedMotion.matches || state.mode !== "idle" || document.hidden || scrollY > innerHeight * 0.7) return;
+    const all = state.manifest.emotions;
+    showIdleMood(all[(all.indexOf(mood.idle) + 1) % all.length]);
+  }, 3200);
+}
+
+// "idle" = the big drawn face, "camera" / "photo" = picture with live results next to it
+function showStage(mode) {
+  ui.live.dataset.mode = mode;
+  const on = mode !== "idle";
+  ui.intro.hidden = on;
+  ui.readout.hidden = !on;
+  ui.snap.hidden = !on;
+  ui.video.hidden = mode !== "camera";
+  ui.still.hidden = mode !== "photo";
+  ui.moods.hidden = mode === "camera";
+  ui.ribbon.hidden = mode !== "camera";
+  if (!on) {
+    ui.live.style.removeProperty("--ratio");
+    drawOverlay([], 1, 1, false);
+  }
+}
+
+function say(text) {
+  ui.notice.textContent = text || "";
+  ui.notice.hidden = !text;
 }
 
 function renderCrops(crops, size) {
@@ -564,12 +703,11 @@ function tickFps(now) {
 
 function updateStats() {
   const s = state.sessions.get(state.model?.version);
-  const parts = [s ? s.backend : "…"];
+  const parts = [];
   if (state.mode === "camera") parts.push(`${state.fps.toFixed(0)} fps`);
-  if (state.inferMs) parts.push(`model ${state.inferMs.toFixed(1)} ms`);
-  parts.push(`${state.faces} face${state.faces === 1 ? "" : "s"}`);
-  if (state.rejected) parts.push(`${state.rejected} ignored (not a face)`);
-  ui.stats.textContent = parts.join(" · ");
+  if (state.mode !== "idle" && state.inferMs) parts.push(`${state.inferMs.toFixed(0)} ms per frame on ${s?.backend === "WebGPU" ? "the GPU" : "the CPU"}`);
+  if (state.mode !== "idle" && state.rejected) parts.push(`${state.rejected} ignored, not a face`);
+  ui.stats.textContent = parts.join(", ");
 }
 
 // ---------------------------------------------------------------- controls
@@ -581,7 +719,8 @@ function buildModelChips() {
     chip.setAttribute("role", "radio");
     chip.dataset.version = m.version;
     chip.textContent = m.version;
-    chip.dataset.model = m.version;
+    chip.title = m.summary;
+    chip.disabled = true;
     chip.addEventListener("click", () => selectModel(m.version));
     ui.models.append(chip);
   }
@@ -589,11 +728,23 @@ function buildModelChips() {
 
 async function selectModel(version) {
   const entry = state.manifest.models.find((m) => m.version === version);
-  ui.stats.textContent = `loading ${version}…`;
-  const { session } = await loadSession(entry);
+  state.wanted = version;
+  for (const chip of ui.models.children) chip.setAttribute("aria-checked", String(chip.dataset.version === version));
+  let session;
+  try {
+    ({ session } = await loadSession(entry, (got, total) => {
+      if (state.wanted === version) showLoading(`Loading ${version}`, `${mb(got)} of ${mb(total)} MB`, got / total);
+    }));
+  } catch (err) {
+    showLoading("");
+    if (!state.model) throw err;
+    say(`${version} could not be loaded: ${err.message}`);
+    return selectModel(state.model.version);
+  }
+  if (state.wanted !== version) return;  // another model was picked while this one was loading
+  showLoading("");
   state.model = { ...entry, session };
   state.tracks = [];  // never blend probabilities from two different models
-  for (const chip of ui.models.children) chip.setAttribute("aria-checked", String(chip.dataset.version === version));
   updateStats();
   if (state.mode === "photo") await runPhoto();
 }
@@ -607,9 +758,9 @@ async function startCamera(target = ui.video) {
         video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: "user" }, audio: false,
       });
     } catch (err) {
-      ui.empty.hidden = false;
-      ui.empty.innerHTML = `<div class="empty-icon">📷</div><p>Camera not available: ${err.message}</p>` +
-        `<p class="muted">Allow camera access in the address bar, or upload a photo instead.</p>`;
+      say(err.name === "NotAllowedError"
+        ? "The camera is blocked. Allow it in the address bar and try again, or upload a photo."
+        : "No camera found. Connect one and try again, or upload a photo.");
       return;
     }
   }
@@ -619,17 +770,15 @@ async function startCamera(target = ui.video) {
   state.source = target;
   const onStage = target === ui.video;
   ui.video.classList.add("mirrored");
-  ui.video.hidden = !onStage;
-  ui.still.hidden = true;
-  ui.empty.hidden = onStage;
-  if (onStage) {
-    setAspect(ui.video.videoWidth, ui.video.videoHeight);
-  } else {
-    ui.empty.innerHTML = `<div class="empty-icon">🎮</div><p>The camera is being used by the game below.</p>` +
-      `<p class="muted">Press “Start camera” to bring it back here.</p>`;
-    drawOverlay([], 1, 1, false);
-  }
+  say(onStage ? "" : "The camera is in the game below. Press Start camera to bring it back.");
+  showStage(onStage ? "camera" : "idle");
+  if (onStage) setAspect(ui.video.videoWidth, ui.video.videoHeight);
   ui.camera.textContent = onStage ? "Stop camera" : "Start camera";
+  mood.history = [];
+  if (!state.ready) {
+    ui.word.textContent = "One moment";
+    ui.sub.textContent = "The model is still waking up";
+  }
   state.tracks = [];
   state.mode = "camera";
   state.loopId = (state.loopId || 0) + 1;
@@ -637,32 +786,99 @@ async function startCamera(target = ui.video) {
 }
 
 function stopCamera() {
-  if (state.source && state.source !== ui.video) {  // the camera was in a game: reset the stage message
-    ui.empty.innerHTML = `<div class="empty-icon">🙂</div><p>Turn on your camera or drop a photo here.</p>` +
-      `<p class="muted">Everything runs on this device. No image or video is uploaded.</p>`;
-  }
   state.stream?.getTracks().forEach((t) => t.stop());
   if (state.source) state.source.srcObject = null;
   state.stream = null;
   state.source = null;
   state.mode = "idle";
   ui.camera.textContent = "Start camera";
+  say("");
+  showStage("idle");
+  if (state.ready) showIdleMood(mood.shown);
+  updateStats();
   window.dispatchEvent(new CustomEvent("camerastop"));
 }
 
 async function openPhoto(file) {
-  if (!file || !file.type.startsWith("image/")) return;
+  if (!file) return;
+  if (!state.ready) {
+    state.queuedPhoto = file;
+    return say("Got your photo. It opens as soon as the model is awake.");
+  }
+  let bitmap;
+  try { bitmap = await createImageBitmap(file); } catch { return say("This file can't be opened as a photo. Try a JPG or PNG."); }
   stopCamera();
   state.mode = "photo";
-  ui.video.hidden = true;
-  ui.still.hidden = false;
-  ui.empty.hidden = true;
-  await runPhoto(await createImageBitmap(file));
+  showStage("photo");
+  await runPhoto(bitmap);
 }
+
+// ---------------------------------------------------------------- share card
+
+// The current picture, what the model read and the seven scores as one 1080 x 1350 image.
+function makeCard() {
+  const { emotions } = state.manifest, W = 1080, H = 1350, M = 60;
+  const source = state.mode === "camera" ? ui.video : ui.still, live = state.mode === "camera";
+  const sw = source.videoWidth || source.width, sh = source.videoHeight || source.height;
+  const track = [...state.tracks].filter((t) => t.probs && t.verified).sort((a, b) => b.box[2] * b.box[3] - a.box[2] * a.box[3])[0];
+  const p = track?.probs, top = p ? topOf(p) : -1;
+  const name = !p ? "No face" : track.unsure ? "Unsure" : cap(emotions[top]);
+  const c = document.createElement("canvas");
+  c.width = W; c.height = H;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = COLORS[p && !track.unsure ? emotions[top] : "neutral"];
+  ctx.fillRect(0, 0, W, H);
+
+  // photo, cropped around the face to fill its frame
+  const pw = W - 2 * M, ph = 760, scale = Math.max(pw / sw, ph / sh), cw = pw / scale, ch = ph / scale;
+  const fx = track ? track.box[0] + track.box[2] / 2 : sw / 2, fy = track ? track.box[1] + track.box[3] / 2 : sh / 2;
+  const cx = Math.max(0, Math.min(sw - cw, fx - cw / 2)), cy = Math.max(0, Math.min(sh - ch, fy - ch / 2));
+  ctx.save();
+  ctx.beginPath();
+  ctx.roundRect(M, M, pw, ph, 48);
+  ctx.clip();
+  if (live) { ctx.translate(W, 0); ctx.scale(-1, 1); }  // mirrored, like on screen
+  ctx.drawImage(source, cx, cy, cw, ch, M, M, pw, ph);
+  ctx.restore();
+
+  ctx.fillStyle = INK;
+  ctx.textBaseline = "alphabetic";
+  ctx.font = "800 150px Gabarito, system-ui, sans-serif";
+  ctx.fillText(name, M - 4, 985);
+  if (p) {
+    if (!track.unsure) {
+      ctx.font = "600 38px Figtree, system-ui, sans-serif";
+      ctx.fillText(`${Math.round(p[top] * 100)}% confident`, M, 1045);
+    }
+    drawFace(ctx, blend(p, emotions), W - M - 230, 845, 230);
+    const bw = (pw - 6 * 14) / 7;
+    emotions.forEach((e, i) => {
+      const x = M + i * (bw + 14), h = Math.max(6, p[i] * 130);
+      ctx.fillStyle = "rgba(22, 22, 22, 0.13)";
+      ctx.beginPath(); ctx.roundRect(x, 1085, bw, 130, 14); ctx.fill();
+      ctx.fillStyle = INK;
+      ctx.beginPath(); ctx.roundRect(x, 1215 - h, bw, h, Math.min(14, h / 2)); ctx.fill();
+      ctx.font = "600 24px Figtree, system-ui, sans-serif";
+      ctx.fillText(cap(e), x, 1250);
+    });
+  }
+  ctx.font = "600 28px Figtree, system-ui, sans-serif";
+  ctx.fillText(location.hostname === "localhost" ? "emotiondetecter.web.app" : location.host, M, 1312);
+  return c;
+}
+
+ui.snap.addEventListener("click", () => {
+  const url = makeCard().toDataURL("image/png");
+  $("cardImg").src = url;
+  $("cardSave").href = url;
+  $("card").showModal();
+});
+$("retry").addEventListener("click", () => location.reload());
+$("cardClose").addEventListener("click", () => $("card").close());
 
 ui.camera.addEventListener("click", () =>
   (state.mode === "camera" && state.source === ui.video ? stopCamera() : startCamera(ui.video)));
-ui.file.addEventListener("change", () => openPhoto(ui.file.files[0]));
+ui.file.addEventListener("change", () => { openPhoto(ui.file.files[0]); ui.file.value = ""; });
 ui.showCrops.addEventListener("change", () => {
   ui.crops.hidden = !ui.showCrops.checked;
   if (state.mode === "photo") runPhoto();
@@ -674,76 +890,44 @@ ui.viewport.addEventListener("drop", (e) => {
   ui.viewport.classList.remove("dragging");
   openPhoto(e.dataTransfer.files[0]);
 });
-window.addEventListener("resize", () => state.mode === "photo" && runPhoto());
+new ResizeObserver(() => state.mode === "photo" && state.lastOverlay && drawOverlay(...state.lastOverlay)).observe(ui.viewport);
 
-// ---------------------------------------------------------------- model tooltip
+// ---------------------------------------------------------------- results + how it works
 
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const pct = (x) => `${(x * 100).toFixed(1)}%`;
 
-function modelTooltipHtml(m) {
-  const stat = (label, value) => (value ? `<div><b>${value}</b><span>${label}</span></div>` : "");
-  const pctOrNull = (x) => (x == null ? null : `${(x * 100).toFixed(1)}%`);
-  return `<div class="tip-head"><span class="tip-name">${esc(m.version)}</span><span class="tip-tag">${esc(m.tagline)}</span></div>` +
-    (m.summary ? `<p class="tip-summary">${esc(m.summary)}</p>` : "") +
-    `<ul class="tip-list">${m.changes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>` +
-    `<div class="tip-stats">` +
-    stat("FER+ test", pctOrNull(m.test_ferplus)) + stat("RAF-DB test", pctOrNull(m.test_rafdb)) +
-    stat("webcam sim", pctOrNull(m.webcam)) +
-    stat("train images", m.train_images ? m.train_images.toLocaleString("en") : null) +
-    stat("training time", m.train_time) +
-    `</div>`;
+// Recall of eDv1.0 on the FER+ and RAF-DB test sets together (see the README).
+const RECALL = { happy: 94.6, surprise: 91.2, neutral: 86.3, angry: 85.2, sad: 81.2, disgust: 65.8, fear: 63.5 };
+
+function renderResults() {
+  const tests = [["test_ferplus", "FER+"], ["test_rafdb", "RAF-DB"], ["webcam", "Simulated webcam"]];
+  $("scores").innerHTML = `<div class="score top" aria-hidden="true"><div></div>${tests.map(([, t]) => `<div>${t}</div>`).join("")}</div>` +
+    state.manifest.about.map((m) => `<div class="score${m.version === state.manifest.default ? " best" : ""}">` +
+      `<div><h3>${m.version}</h3><p>${m.summary} ${m.train_images.toLocaleString("en")} images, trained in <span style="white-space:nowrap">${m.train_time}</span>${m.version === "eDv1.0" ? ", plus 2 h 40 min for its teachers" : ""}.</p></div>` +
+      tests.map(([k, t]) => `<div class="cell"><span>${t}</span><b>${pct(m[k])}</b><span class="bar"><i style="width:${pct(m[k])}"></i></span></div>`).join("") +
+      `</div>`).join("");
+  $("recall").innerHTML = Object.entries(RECALL).map(([e, v]) =>
+    `<div class="col" style="--v:${v};background:${COLORS[e]}">${faceSVG(e)}<b>${Math.round(v)}%</b><span>${e}</span></div>`).join("");
 }
 
-const tipEl = document.createElement("div");
-tipEl.className = "model-tip";
-document.body.append(tipEl);
-
-function showTip(target) {
-  const info = state.manifest?.about.find((m) => m.version === target.dataset.model);
-  if (!info) return;
-  tipEl.innerHTML = modelTooltipHtml(info);
-  tipEl.classList.add("show");
-  const r = target.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight;
-  const left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12));
-  const top = r.bottom + 10 + h < window.innerHeight ? r.bottom + 10 : Math.max(12, r.top - h - 10);
-  tipEl.style.left = `${left}px`;
-  tipEl.style.top = `${top}px`;
-}
-
-document.addEventListener("mouseover", (e) => {
-  const target = e.target.closest("[data-model]");
-  if (target) showTip(target);
-});
-document.addEventListener("mouseout", (e) => {
-  const from = e.target.closest("[data-model]");
-  if (from && !from.contains(e.relatedTarget)) tipEl.classList.remove("show");
-});
-
-// ---------------------------------------------------------------- about the models
-
-const pct = (x) => (x == null ? "—" : `${(x * 100).toFixed(1)}%`);
-
-function renderAbout() {
-  const cards = $("modelCards"), charts = $("charts");
-  for (const m of state.manifest.about) {
-    const card = document.createElement("div");
-    card.className = "mcard";
-    card.dataset.model = m.version;
-    card.innerHTML = `<div class="mcard-head"><span class="mcard-name">${m.version}</span>` +
-      (m.version === state.manifest.default ? `<span class="badge">default</span>` : "") + `</div>` +
-      `<div class="mcard-metrics">` +
-      `<div><b>${pct(m.test_ferplus)}</b><span>FER+ test</span></div>` +
-      `<div><b>${pct(m.test_rafdb)}</b><span>RAF-DB test</span></div>` +
-      `<div><b>${pct(m.webcam)}</b><span>webcam sim</span></div>` +
-      `<div><b>${m.train_images ? (m.train_images / 1000).toFixed(1) + "k" : "—"}</b><span>train images</span></div>` +
-      `</div>`;
-    cards.append(card);
-  }
-  for (const c of state.manifest.charts) {
-    const fig = document.createElement("figure");
-    fig.innerHTML = `<img src="${c.file}" alt="${c.caption}" loading="lazy"><figcaption>${c.caption}</figcaption>`;
-    charts.append(fig);
-  }
+function renderSteps() {
+  const face = (e, t, id) => `<g transform="${t}">${faceSVG(e, { id }).replace("<svg ", '<svg x="-100" y="-100" width="200" height="200" ')}</g>`;
+  const pic = (id, bg, body) => { $(id).style.background = bg; $(id).innerHTML = `<svg viewBox="0 0 300 300" aria-hidden="true">${body}</svg>`; };
+  const head = (fill) => `<rect x="-92" y="-92" width="184" height="184" rx="50" fill="${fill}"/>`;
+  const dots = [[-38, -10], [38, -10], [0, 14], [0, 44]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="8" fill="#ff6a4d" stroke="#fff" stroke-width="3"/>`).join("");
+  pic("picFind", COLORS.sad, `<g transform="translate(168 158) rotate(-17) scale(.86)">${head("#fff")}</g>${face("surprise", "translate(168 158) rotate(-17) scale(.86)", "s1")}` +
+    `<path d="M62 100V68a16 16 0 0 1 16-16h32M226 52h32a16 16 0 0 1 16 16v32M274 216v32a16 16 0 0 1-16 16h-32M110 264H78a16 16 0 0 1-16-16v-32" fill="none" stroke="${INK}" stroke-width="8" stroke-linecap="round"/>`);
+  pic("picAlign", COLORS.fear, `<path d="M0 139H300M150 0V300" stroke="${INK}" stroke-width="2" stroke-dasharray="7 7"/><g transform="translate(150 150)">${head("#fff")}</g>` +
+    `${face("surprise", "translate(150 150)", "s2")}<g transform="translate(150 150)">${dots}</g>`);
+  const bars = [6, 3, 14, 4, 5, 2, 88];
+  pic("picRead", COLORS.surprise, bars.map((v, i) => `<rect x="118" y="${45 + i * 31}" width="146" height="18" rx="9" fill="#fff" opacity=".6"/>` +
+    `<rect x="118" y="${45 + i * 31}" width="${Math.max(12, v * 1.46)}" height="18" rx="9" fill="${INK}"/>` +
+    face(state.manifest.emotions[i], `translate(82 ${54 + i * 31}) scale(.16)`, `r${i}`)).join(""));
+  const noisy = Array.from({ length: 27 }, (_, i) => [20 + i * 10, 170 - 70 * Math.tanh((i - 12) / 5) + [22, -30, 12, -18, 34, -24, 8, -12][i % 8]]);
+  const calm = Array.from({ length: 27 }, (_, i) => [20 + i * 10, 172 - 70 * Math.tanh((i - 13.5) / 5)]);
+  const line = (pts) => `M${pts.map((q) => q.map((v) => v.toFixed(1)).join(" ")).join("L")}`;
+  pic("picSmooth", COLORS.happy, `<path d="${line(noisy)}" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>` +
+    `<path d="${line(calm)}" fill="none" stroke="${INK}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`);
 }
 
 // ---------------------------------------------------------------- start
@@ -752,30 +936,62 @@ async function init() {
   state.manifest = await (await fetch("models/manifest.json")).json();
   buildModelChips();
   buildBars();
+  buildMoods();
   renderPanel(null, 0);
-  renderAbout();
-  const vision = await FilesetResolver.forVisionTasks(MEDIAPIPE);
+  renderResults();
+  renderSteps();
+  const first = state.manifest.models.find((m) => m.version === state.manifest.default);
+  boot.total = first.bytes;
+  showBoot();
+  await Promise.all([
+    loadFaceFinder(),
+    loadSession(first, (got) => { boot.got = got; showBoot(); }).then(loadGate),
+  ]);
+  await selectModel(first.version);
+  state.ready = true;
+  for (const chip of ui.models.children) chip.disabled = false;
+  if (!mood.picked) showIdleMood("happy");  // it wakes up
+  if (state.queuedPhoto) await openPhoto(state.queuedPhoto);
+}
+
+async function loadFaceFinder() {
+  const step = (x) => { boot.parts++; showBoot(); return x; };
+  const vision = step(await FilesetResolver.forVisionTasks(MEDIAPIPE));
   const options = (runningMode) => ({
     baseOptions: { modelAssetPath: DETECTOR_MODEL, delegate: "GPU" }, runningMode, minDetectionConfidence: MIN_SCORE,
   });
-  state.detectors.video = await FaceDetector.createFromOptions(vision, options("VIDEO"));
-  state.detectors.image = await FaceDetector.createFromOptions(vision, options("IMAGE"));
-  state.landmarker = await FaceLandmarker.createFromOptions(vision, {
+  state.detectors.video = step(await FaceDetector.createFromOptions(vision, options("VIDEO")));
+  state.detectors.image = step(await FaceDetector.createFromOptions(vision, options("IMAGE")));
+  state.landmarker = step(await FaceLandmarker.createFromOptions(vision, {
     baseOptions: { modelAssetPath: LANDMARKER_MODEL, delegate: "GPU" },
     runningMode: "IMAGE", numFaces: 3, minFaceDetectionConfidence: 0.5, minFacePresenceConfidence: 0.5,
-  });
-  if (state.manifest.gate) {
-    try {
-      const session = await ort.InferenceSession.create(state.manifest.gate.file, {
-        executionProviders: navigator.gpu ? ["webgpu", "wasm"] : ["wasm"] });
-      state.gate = { ...state.manifest.gate, session };
-    } catch (err) {
-      console.warn("face gate not loaded, continuing without it", err);
-    }
-  }
-  await selectModel(state.manifest.default);
-  ui.camera.disabled = false;
+  }));
 }
+
+async function loadGate() {
+  if (!state.manifest.gate) return;
+  try {
+    const session = await ort.InferenceSession.create(state.manifest.gate.file, {
+      executionProviders: navigator.gpu ? ["webgpu", "wasm"] : ["wasm"] });
+    state.gate = { ...state.manifest.gate, session };
+  } catch (err) {
+    console.warn("face gate not loaded, continuing without it", err);
+  }
+}
+
+new IntersectionObserver(([e]) => {
+  state.stageVisible = e.isIntersecting;
+  ui.pill.hidden = ui.loading.hidden || e.isIntersecting;
+}).observe(ui.viewport);
+
+// phone menu
+const menu = $("menu"), links = $("links");
+const toggleMenu = (open) => { links.classList.toggle("open", open); menu.setAttribute("aria-expanded", String(open)); };
+menu.addEventListener("click", () => toggleMenu(!links.classList.contains("open")));
+links.addEventListener("click", () => toggleMenu(false));
+addEventListener("keydown", (e) => e.key === "Escape" && toggleMenu(false));
+
+$("again").addEventListener("click", () => { ui.live.scrollIntoView(); if (state.mode !== "camera" || state.source !== ui.video) startCamera(ui.video); });
 
 // Used by games.js (camera control) and by tests (photo pipeline on an image URL).
 window.emotionDetecter = {
@@ -784,18 +1000,20 @@ window.emotionDetecter = {
   analyzeStill,
   stopCamera: () => stopCamera(),
   get stream() { return state.stream; },
-  get ready() { return !ui.camera.disabled; },
+  get ready() { return Boolean(state.ready); },
+  get failed() { return Boolean(state.failed); },
   async photoFromUrl(url) {
     state.mode = "photo";
-    ui.video.hidden = true;
-    ui.still.hidden = false;
-    ui.empty.hidden = true;
+    showStage("photo");
     await runPhoto(await createImageBitmap(await (await fetch(url)).blob()));
     return state.tracks.map((t) => t.probs);
   },
 };
 
 init().catch((err) => {
-  ui.stats.textContent = `error: ${err.message}`;
+  showLoading("");
+  state.failed = true;
+  $("retry").hidden = false;
+  say("The model could not be loaded. Check your connection and try again.");
   console.error(err);
 });
