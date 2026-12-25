@@ -2,7 +2,9 @@
 // Everything runs in the browser; no frame ever leaves the device.
 import { FaceDetector, FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.0/vision_bundle.mjs";
 import * as ort from "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.30.0/dist/ort.all.min.mjs";
-import { COLORS, INK, LiveFace, blend, drawFace, faceSVG, reducedMotion } from "./faces.js?v=13";
+import { COLORS, LiveMesh, faceCount, reducedMotion } from "./mesh.js?v=31";
+
+const INK = "#0d0e10", FG = "#f2f3f4";
 
 const MEDIAPIPE = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.1.0/wasm";
 const DETECTOR_MODEL =
@@ -166,7 +168,7 @@ function showBoot() {
   if (state.ready) return;
   const share = 0.85 * Math.min(1, boot.got / boot.total) + 0.15 * (boot.parts / 4);
   const note = boot.got < boot.total ? `${mb(boot.got)} of ${mb(boot.total)} MB. Next time it opens much faster.` : "Downloaded. Starting it up.";
-  showLoading("Waking up the model", note, Math.min(0.99, share));
+  showLoading("Loading the model", note, Math.min(0.99, share));
 }
 
 async function loadSession(entry, onProgress) {
@@ -193,6 +195,14 @@ const softmax = (z, o) => {
   return e.map((v) => v / sum);
 };
 
+// ONNX Runtime allows one run at a time, but the camera and the video analysis can overlap: queue them.
+let modelQueue = Promise.resolve();
+function runModel(session, inputs) {
+  const run = modelQueue.then(() => session.run(inputs));
+  modelQueue = run.catch(() => {});
+  return run;
+}
+
 // Classify aligned crops; every face is also classified mirrored and the two answers averaged.
 async function classify(crops, model) {
   const S = model.size, plane = S * S, n = crops.length;
@@ -208,7 +218,7 @@ async function classify(crops, model) {
     }
   });
   const t0 = performance.now();
-  const out = await model.session.run({ input: new ort.Tensor("float32", data, [2 * n, 1, S, S]) });
+  const out = await runModel(model.session, { input: new ort.Tensor("float32", data, [2 * n, 1, S, S]) });
   state.inferMs = 0.8 * state.inferMs + 0.2 * (performance.now() - t0);
   const z = out.logits.data;
   return crops.map((_, i) => {
@@ -288,7 +298,7 @@ async function gatePasses(source, faces) {
     const crop = extractFace(source, f.kp, g);
     for (let j = 0; j < plane; j++) data[i * plane + j] = (crop[j] / 255 - g.mean) / g.std;
   });
-  const out = await g.session.run({ input: new ort.Tensor("float32", data, [faces.length, 1, S, S]) });
+  const out = await runModel(g.session, { input: new ort.Tensor("float32", data, [faces.length, 1, S, S]) });
   return Array.from(out.logit.data, (z) => 1 / (1 + Math.exp(-z)) >= g.threshold);
 }
 
@@ -504,23 +514,20 @@ function drawOverlay(faces, width, height, mirrored) {
     const p = face.track.probs, top = topOf(p);
     const color = COLORS[face.track.unsure ? "neutral" : emotions[top]];
     ctx.beginPath();
-    ctx.roundRect(x, y, w, h, Math.min(w, h) * 0.2);
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = "rgba(22, 22, 22, 0.35)";
-    ctx.stroke();
-    ctx.lineWidth = 4;
+    ctx.roundRect(x, y, w, h, 10);
+    ctx.lineWidth = 2.5;
     ctx.strokeStyle = color;
     ctx.stroke();
 
     const who = faces.length > 1 ? `${personNumber(face.track)}  ` : "";
     const label = face.track.unsure ? `${who}Unsure` : `${who}${cap(emotions[top])} ${Math.round(p[top] * 100)}%`;
-    ctx.font = "700 16px Figtree, system-ui, sans-serif";
+    ctx.font = "600 15px Host Grotesk, system-ui, sans-serif";
     const tw = ctx.measureText(label).width + 22, th = 30;
     const lx = Math.max(4, Math.min(x, rect.width - tw - 4));
     const ly = y - th - 8 >= 0 ? y - th - 8 : y + 8;
     ctx.fillStyle = color;
     ctx.beginPath();
-    ctx.roundRect(lx, ly, tw, th, 10);
+    ctx.roundRect(lx, ly, tw, th, 7);
     ctx.fill();
     ctx.fillStyle = INK;
     ctx.textBaseline = "middle";
@@ -545,13 +552,11 @@ function renderPanel(track, nFaces) {
       li.querySelector(".fill").style.width = "0%";
       li.querySelector(".value").textContent = "–";
     }
-    mirror.set("neutral");
     ui.word.textContent = "No face";
     ui.sub.textContent = state.mode === "photo" ? "Try a photo with a clearer view of the face" : "Look at the camera";
     return;
   }
   const p = track.probs, top = topOf(p);
-  mirror.set(blend(p, emotions));
   rows.forEach((li, i) => {
     li.classList.toggle("best", i === top);
     li.querySelector(".fill").style.width = `${(p[i] * 100).toFixed(1)}%`;
@@ -584,7 +589,7 @@ function renderPeople(faces) {
     .sort((p, q) => p[0] - q[0])
     .map(([n, t]) => {
       const e = t.unsure ? "unsure" : emotions[topOf(t.probs)];
-      return `<div class="person"><i style="background:${COLORS[t.unsure ? "neutral" : e]}">${faceSVG(e, { id: `p${n}` })}</i>${n} ${cap(e)}</div>`;
+      return `<div class="person"><i style="background:${COLORS[e]}"></i>${n} ${cap(e)}</div>`;
     }).join("");
   if (html !== state.peopleHtml) ui.people.innerHTML = state.peopleHtml = html;
 }
@@ -592,17 +597,15 @@ function renderPeople(faces) {
 // ---------------------------------------------------------------- page mood + the last 60 seconds
 
 const RIBBON_MS = 60000, MOOD_HOLD_MS = 350;
-const bigface = new LiveFace($("bigface"), "asleep");
-const mirror = new LiveFace($("mirror"), "neutral");
-const mood = { shown: "happy", next: null, since: 0, history: [], idle: "happy", picked: false };
+const mesh = new LiveMesh($("mesh"));
+const mood = { shown: "neutral", next: null, since: 0, history: [], idle: "neutral", picked: false };
 
 function setMood(name) {
   mood.shown = name;
   document.documentElement.style.setProperty("--mood", COLORS[name]);
-  document.querySelector('meta[name="theme-color"]').content = COLORS[name];
 }
 
-// The page only changes colour once an emotion has held for a moment, so it never flickers.
+// The accent only changes colour once an emotion has held for a moment, so it never flickers.
 function recordMood(track, now) {
   const e = !track ? null : track.unsure ? "neutral" : state.manifest.emotions[topOf(track.probs)];
   if (state.mode === "camera") {
@@ -625,19 +628,18 @@ function drawRibbon(now) {
   const x = (t) => w - ((now - t) / RIBBON_MS) * w;
   mood.history.forEach((s, i) => {
     if (!s.e) return;
-    const end = Math.min(mood.history[i + 1]?.t ?? now, s.t + 500);
+    const end = Math.min(mood.history[i + 1]?.t ?? now, s.t + 1500);
     ctx.fillStyle = COLORS[s.e];
     ctx.fillRect(x(s.t), 0, x(end) - x(s.t) + 0.7, h);
   });
-  ctx.fillStyle = INK;
-  ctx.font = "600 14px Figtree, system-ui, sans-serif";
-  ctx.textBaseline = "middle";
-  ctx.fillText("Your last 60 seconds", 20, h / 2);
 }
 
 function showIdleMood(name) {
   mood.idle = name;
-  bigface.set(name);
+  mesh.set(name);
+  $("idleName").textContent = cap(name);
+  $("idleCount").textContent = `Average of ${faceCount(name)} faces`;
+  for (const b of ui.moods.children) b.setAttribute("aria-pressed", String(b.dataset.mood === name));
   setMood(name);
 }
 
@@ -645,13 +647,14 @@ function buildMoods() {
   for (const e of state.manifest.emotions) {
     const b = document.createElement("button");
     b.className = "mood-btn";
-    b.style.background = COLORS[e];
-    b.innerHTML = `${faceSVG(e)}<span>${e}</span>`;
+    b.dataset.mood = e;
+    b.textContent = e;
     b.setAttribute("aria-label", `Show ${e}`);
     b.addEventListener("click", () => { mood.picked = true; showIdleMood(e); });
     b.addEventListener("pointerenter", (ev) => { if (ev.pointerType === "mouse") { mood.picked = true; showIdleMood(e); } });
     ui.moods.append(b);
   }
+  showIdleMood("neutral");
   setInterval(() => {  // until someone picks one, the start screen walks through the seven expressions
     if (!state.ready || mood.picked || reducedMotion.matches || state.mode !== "idle" || document.hidden || scrollY > innerHeight * 0.7) return;
     const all = state.manifest.emotions;
@@ -659,7 +662,7 @@ function buildMoods() {
   }, 3200);
 }
 
-// "idle" = the big drawn face, "camera" / "photo" = picture with live results next to it
+// "idle" = the 3D face, "camera" / "photo" = picture with live results next to it
 function showStage(mode) {
   ui.live.dataset.mode = mode;
   const on = mode !== "idle";
@@ -668,8 +671,8 @@ function showStage(mode) {
   ui.snap.hidden = !on;
   ui.video.hidden = mode !== "camera";
   ui.still.hidden = mode !== "photo";
-  ui.moods.hidden = mode === "camera";
-  ui.ribbon.hidden = mode !== "camera";
+  ui.moods.hidden = on;
+  $("strip").hidden = mode !== "camera";
   if (!on) {
     ui.live.style.removeProperty("--ratio");
     drawOverlay([], 1, 1, false);
@@ -826,7 +829,8 @@ function makeCard() {
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
   const ctx = c.getContext("2d");
-  ctx.fillStyle = COLORS[p && !track.unsure ? emotions[top] : "neutral"];
+  const accent = COLORS[p && !track.unsure ? emotions[top] : "neutral"];
+  ctx.fillStyle = INK;
   ctx.fillRect(0, 0, W, H);
 
   // photo, cropped around the face to fill its frame
@@ -835,34 +839,35 @@ function makeCard() {
   const cx = Math.max(0, Math.min(sw - cw, fx - cw / 2)), cy = Math.max(0, Math.min(sh - ch, fy - ch / 2));
   ctx.save();
   ctx.beginPath();
-  ctx.roundRect(M, M, pw, ph, 48);
+  ctx.roundRect(M, M, pw, ph, 24);
   ctx.clip();
   if (live) { ctx.translate(W, 0); ctx.scale(-1, 1); }  // mirrored, like on screen
   ctx.drawImage(source, cx, cy, cw, ch, M, M, pw, ph);
   ctx.restore();
 
-  ctx.fillStyle = INK;
+  ctx.fillStyle = accent;
   ctx.textBaseline = "alphabetic";
-  ctx.font = "800 150px Gabarito, system-ui, sans-serif";
+  ctx.font = "600 130px Host Grotesk, system-ui, sans-serif";
   ctx.fillText(name, M - 4, 985);
+  ctx.fillStyle = FG;
   if (p) {
     if (!track.unsure) {
-      ctx.font = "600 38px Figtree, system-ui, sans-serif";
+      ctx.font = "600 38px Host Grotesk, system-ui, sans-serif";
       ctx.fillText(`${Math.round(p[top] * 100)}% confident`, M, 1045);
     }
-    drawFace(ctx, blend(p, emotions), W - M - 230, 845, 230);
     const bw = (pw - 6 * 14) / 7;
     emotions.forEach((e, i) => {
       const x = M + i * (bw + 14), h = Math.max(6, p[i] * 130);
-      ctx.fillStyle = "rgba(22, 22, 22, 0.13)";
-      ctx.beginPath(); ctx.roundRect(x, 1085, bw, 130, 14); ctx.fill();
-      ctx.fillStyle = INK;
-      ctx.beginPath(); ctx.roundRect(x, 1215 - h, bw, h, Math.min(14, h / 2)); ctx.fill();
-      ctx.font = "600 24px Figtree, system-ui, sans-serif";
+      ctx.fillStyle = "#1e2125";
+      ctx.beginPath(); ctx.roundRect(x, 1085, bw, 130, 8); ctx.fill();
+      ctx.fillStyle = i === top ? accent : "#6d747c";
+      ctx.beginPath(); ctx.roundRect(x, 1215 - h, bw, h, Math.min(8, h / 2)); ctx.fill();
+      ctx.fillStyle = FG;
+      ctx.font = "600 24px Host Grotesk, system-ui, sans-serif";
       ctx.fillText(cap(e), x, 1250);
     });
   }
-  ctx.font = "600 28px Figtree, system-ui, sans-serif";
+  ctx.font = "600 28px Host Grotesk, system-ui, sans-serif";
   ctx.fillText(location.hostname === "localhost" ? "emotiondetecter.web.app" : location.host, M, 1312);
   return c;
 }
@@ -907,27 +912,75 @@ function renderResults() {
       tests.map(([k, t]) => `<div class="cell"><span>${t}</span><b>${pct(m[k])}</b><span class="bar"><i style="width:${pct(m[k])}"></i></span></div>`).join("") +
       `</div>`).join("");
   $("recall").innerHTML = Object.entries(RECALL).map(([e, v]) =>
-    `<div class="col" style="--v:${v};background:${COLORS[e]}">${faceSVG(e)}<b>${Math.round(v)}%</b><span>${e}</span></div>`).join("");
+    `<div class="recall-row"><span>${e}</span><span class="bar"><i style="width:${v}%"></i></span><b>${Math.round(v)}%</b></div>`).join("");
 }
 
-function renderSteps() {
-  const face = (e, t, id) => `<g transform="${t}">${faceSVG(e, { id }).replace("<svg ", '<svg x="-100" y="-100" width="200" height="200" ')}</g>`;
-  const pic = (id, bg, body) => { $(id).style.background = bg; $(id).innerHTML = `<svg viewBox="0 0 300 300" aria-hidden="true">${body}</svg>`; };
-  const head = (fill) => `<rect x="-92" y="-92" width="184" height="184" rx="50" fill="${fill}"/>`;
-  const dots = [[-38, -10], [38, -10], [0, 14], [0, 44]].map(([x, y]) => `<circle cx="${x}" cy="${y}" r="8" fill="#ff6a4d" stroke="#fff" stroke-width="3"/>`).join("");
-  pic("picFind", COLORS.sad, `<g transform="translate(168 158) rotate(-17) scale(.86)">${head("#fff")}</g>${face("surprise", "translate(168 158) rotate(-17) scale(.86)", "s1")}` +
-    `<path d="M62 100V68a16 16 0 0 1 16-16h32M226 52h32a16 16 0 0 1 16 16v32M274 216v32a16 16 0 0 1-16 16h-32M110 264H78a16 16 0 0 1-16-16v-32" fill="none" stroke="${INK}" stroke-width="8" stroke-linecap="round"/>`);
-  pic("picAlign", COLORS.fear, `<path d="M0 139H300M150 0V300" stroke="${INK}" stroke-width="2" stroke-dasharray="7 7"/><g transform="translate(150 150)">${head("#fff")}</g>` +
-    `${face("surprise", "translate(150 150)", "s2")}<g transform="translate(150 150)">${dots}</g>`);
-  const bars = [6, 3, 14, 4, 5, 2, 88];
-  pic("picRead", COLORS.surprise, bars.map((v, i) => `<rect x="118" y="${45 + i * 31}" width="146" height="18" rx="9" fill="#fff" opacity=".6"/>` +
-    `<rect x="118" y="${45 + i * 31}" width="${Math.max(12, v * 1.46)}" height="18" rx="9" fill="${INK}"/>` +
-    face(state.manifest.emotions[i], `translate(82 ${54 + i * 31}) scale(.16)`, `r${i}`)).join(""));
-  const noisy = Array.from({ length: 27 }, (_, i) => [20 + i * 10, 170 - 70 * Math.tanh((i - 12) / 5) + [22, -30, 12, -18, 34, -24, 8, -12][i % 8]]);
-  const calm = Array.from({ length: 27 }, (_, i) => [20 + i * 10, 172 - 70 * Math.tanh((i - 13.5) / 5)]);
-  const line = (pts) => `M${pts.map((q) => q.map((v) => v.toFixed(1)).join(" ")).join("L")}`;
-  pic("picSmooth", COLORS.happy, `<path d="${line(noisy)}" fill="none" stroke="#fff" stroke-width="6" stroke-linejoin="round"/>` +
-    `<path d="${line(calm)}" fill="none" stroke="${INK}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>`);
+// One real test photo moves through the four steps; CSS animates between them (data-step).
+// Images and numbers come from scripts/how_it_works.py, which runs the actual pipeline.
+async function renderSteps() {
+  const { emotions } = state.manifest, stage = $("howStage"), items = [...$("howList").children];
+  const dir = "assets/how/", d = await (await fetch(`${dir}result.json`)).json();
+  const tag = (x, y, w, text, fill = "#33383f", ink = FG) => `<g transform="translate(${x} ${y})"><rect x="${-w / 2}" y="-17" width="${w}" height="34" rx="8" fill="${fill}"/>` +
+    `<text y="6" text-anchor="middle" fill="${ink}">${text}</text></g>`;
+  const n = d.size;
+
+  // photo pixels -> stage: upright photo in step 1, the real alignment transform in step 2
+  const P = 268, px = 300 - P / 2, py = 118, k0 = P / n, A = 350, ax = 125, ay = 65, k1 = A / 64, [r0, r1] = d.matrix;
+  stage.style.setProperty("--photo", `matrix(${k0},0,0,${k0},${px},${py})`);
+  stage.style.setProperty("--aligned", `matrix(${[r0[0], r1[0], r0[1], r1[1]].map((v) => v * k1)},${r0[2] * k1 + ax},${r1[2] * k1 + ay})`);
+  const [bx, by, bw] = d.box, box = { x: px + bx * k0, y: py + by * k0, s: bw * k0 };
+  const eyeY = ay + ((d.template[0][1] + d.template[1][1]) / 2) * k1, noseX = ax + d.template[2][0] * k1;
+
+  const bars = emotions.map((e, i) => {
+    const y = 90 + i * 50, v = d.scores[i];
+    return `<text x="316" y="${y + 6}">${cap(e)}</text><rect x="396" y="${y - 10}" width="122" height="20" rx="4" fill="#2a2e34"/>` +
+      `<rect class="grow" x="396" y="${y - 10}" width="${Math.max(5, v * 122)}" height="20" rx="${Math.min(4, Math.max(2.5, v * 61))}" fill="${v > 0.5 ? COLORS[e] : "#7b828a"}" style="transition-delay:${0.25 + i * 0.05}s"/>` +
+      `<text x="574" y="${y + 6}" text-anchor="end">${Math.round(v * 100)}%</text>`;
+  }).join("");
+
+  const X = (i) => 56 + (i / (d.raw.length - 1)) * 488, Y = (p) => 412 - p * 240;
+  const line = (v) => `M${v.map((p, i) => `${X(i).toFixed(1)} ${Y(p).toFixed(1)}`).join("L")}`;
+  const T = 62, m = d.shown.length;
+  const thumbs = d.shown.map((f, i) => `<path d="M${X(f)} ${30 + T}V${Y(d.raw[f])}" stroke="#59616a" stroke-width="1.5" stroke-dasharray="3 5"/>` +
+    `<svg x="${X(f) - T / 2}" y="30" width="${T}" height="${T}" viewBox="${i * 64} 0 64 64"><image href="${dir}frames.png" width="${m * 64}" height="64"/></svg>` +
+    `<circle cx="${X(f)}" cy="${Y(d.raw[f])}" r="5" fill="#16181b" stroke="${COLORS.surprise}" stroke-width="2.5"/>` +
+    `<text x="${X(f)}" y="${30 + T + 22}" text-anchor="middle" class="halo">${Math.round(d.raw[f] * 100)}%</text>`).join("");
+
+  stage.innerHTML = `<svg viewBox="0 0 600 480" fill="${FG}" role="img" aria-label="A photo of a surprised person is found, straightened, scored as ${Math.round(Math.max(...d.scores) * 100)} percent surprise, and tracked over 60 noisy frames">
+    <clipPath id="hwp"><rect width="${n}" height="${n}" rx="1.8"/></clipPath><clipPath id="hwo"><rect width="126" height="126" rx="10"/></clipPath>
+    <clipPath id="hwc"><rect x="44" y="110" width="236" height="236" rx="10"/></clipPath>
+    <g class="on0 side-l"><g transform="translate(20 190)"><image href="${dir}cat.jpg" width="126" height="126" clip-path="url(#hwo)"/></g>${tag(83, 342, 120, "Cat, ignored")}</g>
+    <g class="on0 side-r"><g transform="translate(454 190)"><image href="${dir}cartoon.jpg" width="126" height="126" clip-path="url(#hwo)"/></g>${tag(517, 342, 146, "Cartoon, ignored")}</g>
+
+    <g class="photo"><image href="${dir}face.png" width="${n}" height="${n}" clip-path="url(#hwp)"/>
+      <g class="on1">${d.keypoints.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="1" fill="${COLORS.surprise}" stroke="#fff" stroke-width=".35"/>`).join("")}</g></g>
+    <g class="on0"><rect x="${box.x}" y="${box.y}" width="${box.s}" height="${box.s}" rx="10" fill="none" stroke="${COLORS.surprise}" stroke-width="3.5"/>${tag(300, 84, 120, "Face, found", FG, INK)}</g>
+
+    <g class="on1"><path d="M0 ${eyeY}H600M${noseX} 0V480" stroke="#fff" stroke-opacity=".6" stroke-width="1.5" stroke-dasharray="6 7"/>
+      <rect x="${ax}" y="${ay}" width="${A}" height="${A}" rx="6" fill="none" stroke="#fff" stroke-width="3"/>${tag(300, 446, 190, "The model gets this", FG, INK)}</g>
+
+    <g class="on2"><image href="${dir}aligned.png" x="44" y="110" width="236" height="236" clip-path="url(#hwc)" style="image-rendering:pixelated"/>
+      <text x="162" y="380" text-anchor="middle">64×64 pixels</text>${bars}</g>
+
+    <g class="on3"><path d="${line(d.raw)}" fill="none" stroke="#6d747c" stroke-width="2.5" stroke-linejoin="round"/>
+      <path class="draw" pathLength="1" d="${line(d.smooth)}" fill="none" stroke="${COLORS.surprise}" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+      ${thumbs}${tag(82, 446, 112, "Each frame")}${tag(213, 446, 134, "What you see", COLORS.surprise, INK)}
+      <text x="576" y="452" text-anchor="end">Surprise score, 2 seconds</text></g>
+  </svg>`;
+
+  let step = 0, picked = false, visible = false;
+  const show = (n) => {
+    step = n;
+    stage.dataset.step = n;
+    items.forEach((li, i) => {
+      li.classList.toggle("on", i === n);
+      li.firstElementChild.setAttribute("aria-pressed", String(i === n));
+    });
+  };
+  items.forEach((li, i) => li.firstElementChild.addEventListener("click", () => { picked = true; show(i); }));
+  new IntersectionObserver(([e]) => { visible = e.isIntersecting; }, { threshold: 0.5 }).observe(stage);
+  setInterval(() => { if (visible && !picked && !document.hidden && !reducedMotion.matches) show((step + 1) % 4); }, 4200);
+  show(0);
 }
 
 // ---------------------------------------------------------------- start
@@ -939,7 +992,7 @@ async function init() {
   buildMoods();
   renderPanel(null, 0);
   renderResults();
-  renderSteps();
+  renderSteps().catch(console.error);
   const first = state.manifest.models.find((m) => m.version === state.manifest.default);
   boot.total = first.bytes;
   showBoot();
@@ -950,7 +1003,7 @@ async function init() {
   await selectModel(first.version);
   state.ready = true;
   for (const chip of ui.models.children) chip.disabled = false;
-  if (!mood.picked) showIdleMood("happy");  // it wakes up
+  if (!mood.picked) showIdleMood("happy");
   if (state.queuedPhoto) await openPhoto(state.queuedPhoto);
 }
 
@@ -990,8 +1043,6 @@ const toggleMenu = (open) => { links.classList.toggle("open", open); menu.setAtt
 menu.addEventListener("click", () => toggleMenu(!links.classList.contains("open")));
 links.addEventListener("click", () => toggleMenu(false));
 addEventListener("keydown", (e) => e.key === "Escape" && toggleMenu(false));
-
-$("again").addEventListener("click", () => { ui.live.scrollIntoView(); if (state.mode !== "camera" || state.source !== ui.video) startCamera(ui.video); });
 
 // Used by games.js (camera control) and by tests (photo pipeline on an image URL).
 window.emotionDetecter = {

@@ -2,7 +2,7 @@
 // The video is decoded and analysed in this browser tab; nothing is uploaded.
 
 const $ = (id) => document.getElementById(id);
-import { COLORS, faceSVG } from "./faces.js?v=13";
+import { COLORS, thumb } from "./mesh.js?v=31";
 const MAX_WIDTH = 1280;   // frames are scaled down to this width before analysis
 const MAX_GAP_S = 2.0;    // a person missing for longer than this starts a new track
 const job = { id: 0, url: null, result: null };
@@ -147,7 +147,7 @@ function drawTimeline(canvas, person, step, duration) {
     ctx.fillRect((s.t / duration) * w, 0, Math.max(1, (step / duration) * w + 0.5), h);
   }
   if (job.url && !$("vaPreview").hidden) {  // where the preview video is right now
-    ctx.fillStyle = "#161616";
+    ctx.fillStyle = "#fff";
     ctx.fillRect(($("vaPreview").currentTime / duration) * w - 1.5, 0, 3, h);
   }
   canvas.onclick = (e) => {
@@ -198,7 +198,6 @@ $("vaPreview").addEventListener("timeupdate", redraw);
 function showExample() {
   const story = (parts) => parts.flatMap(([emotion, from, to]) =>
     Array.from({ length: Math.round((to - from) * 5) }, (_, i) => ({ t: from + i / 5, emotion, probs: [], confidence: 1 })));
-  const thumb = (e) => "data:image/svg+xml," + encodeURIComponent(faceSVG(e).replace("<clipPath", `<rect x="-100" y="-100" width="200" height="200" fill="${COLORS[e]}"/><clipPath`));
   job.result = { step: 0.2, duration: 48, emotions: Object.keys(COLORS).filter((e) => e !== "unsure"), people: [
     { n: 1, thumb: thumb("happy"), samples: story([["neutral", 0, 7], ["happy", 7, 19], ["surprise", 19, 23], ["happy", 23, 37], ["neutral", 37, 41], ["happy", 41, 48]]) },
     { n: 2, thumb: thumb("angry"), samples: story([["neutral", 5, 13], ["angry", 13, 27], ["disgust", 27, 31], ["angry", 31, 38], ["sad", 38, 44]]) },
@@ -216,6 +215,7 @@ function openVideo(file) {
   $("vaName").textContent = file.name;
   $("vaHint").textContent = "Choose another video";
   $("vaDrop").classList.add("small");
+  $("vaOptions").hidden = false;
   $("vaTrack").hidden = true;
   $("vaAxis").innerHTML = "";
   $("vaPreview").src = job.url;

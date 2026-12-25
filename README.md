@@ -16,7 +16,13 @@ Nothing to install. Your camera feed never leaves your device: face detection an
 - **Video analysis.** Pick a video and see how long each person showed each emotion, with a timeline and CSV / JSON export.
 - **Games.** *Reaction Dino*: smile to jump, look surprised to duck. *Actor Game*: act 5 emotions and the model scores how convincing you were.
 
-![Showcase](assets/showcase.png)
+![The live demo reading a face](assets/site/demo.gif)
+
+| Video analysis | Reaction Dino |
+|---|---|
+| ![Video analysis with an emotion timeline](assets/site/video-analysis.jpg) | ![A game played by smiling](assets/site/reaction-dino.jpg) |
+
+<sub>Real output of `eDv1.0` in the web app. The camera feed is stock footage by Tima Miroshnichenko and Pavel Danilyuk from [Pexels](https://www.pexels.com/).</sub>
 
 ## Results
 
@@ -74,7 +80,7 @@ cd emotionDetecter
 python3 -m http.server -d web 8000      # then open http://localhost:8000
 ```
 
-The web app ([`web/`](web/)) runs entirely in the browser: MediaPipe finds the faces, each face is aligned, and the model runs with ONNX Runtime Web on the GPU (WebGPU, about 7 ms per face, with a WASM fallback; model weights are stored as float16, which halves the download and gives the same label on all 3,068 RAF-DB test faces). Faces are tracked between frames and their scores smoothed, so the label does not flicker. No image or video leaves your device. The whole page takes the color of your emotion and a drawn face mirrors your expression. *Save a card* turns the moment into an image, and *Model input* shows the aligned face the model receives.
+The web app ([`web/`](web/)) runs entirely in the browser: MediaPipe finds the faces, each face is aligned, and the model runs with ONNX Runtime Web on the GPU (WebGPU, about 7 ms per face, with a WASM fallback; model weights are stored as float16, which halves the download and gives the same label on all 3,068 RAF-DB test faces). Faces are tracked between frames and their scores smoothed, so the label does not flicker. No image or video leaves your device. The 3D face on the start screen is measured, not modelled: [`face_mesh.py`](scripts/face_mesh.py) averages MediaPipe's 468 face points over FER-2013 training faces of each emotion and exaggerates the difference to neutral. *Save a card* turns the moment into an image, and *Model input* shows the aligned face the model receives.
 
 The live demo is on Firebase Hosting. To publish a new version: `firebase deploy --only hosting`.
 
@@ -171,4 +177,4 @@ Every model is saved in its own folder, `models/<version>/` (weights, config, lo
 - **RAF-DB:** Li, Deng and Du, *Reliable Crowdsourcing and Deep Locality-Preserving Learning for Expression Recognition in the Wild* (CVPR 2017). Available for non-commercial research only.
 - **MediaPipe** (face detection) and **ONNX Runtime Web** (in-browser inference).
 
-The images and labels belong to their creators and are not redistributed here. Code is released under the [MIT License](LICENSE).
+The images and labels belong to their creators and are not redistributed here, apart from a few example images. Code is released under the [MIT License](LICENSE).

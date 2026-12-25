@@ -3,7 +3,10 @@
 //   Actor Game    — act the emotion on screen; the model scores how convincing it was.
 // While a game runs, the camera is moved from the main stage to the game's own camera view.
 
-import { COLORS, INK, blend, drawFace, faceSVG } from "./faces.js?v=13";
+import { COLORS, thumb } from "./mesh.js?v=31";
+
+const INK = "#0d0e10", FG = "#f2f3f4", FACES = {};
+const faceImage = (e) => { if (!FACES[e]) { FACES[e] = new Image(); FACES[e].src = thumb(e); } return FACES[e]; };
 
 const HAPPY = "happy", SURPRISE = "surprise";
 const $ = (id) => document.getElementById(id);
@@ -84,13 +87,13 @@ function drawCamOverlay(canvas, video, frozen = null) {
   const p = view.probs, top = p.indexOf(Math.max(...p)), name = live.emotions[top];
   ctx.lineWidth = 3;
   ctx.strokeStyle = COLORS[name];
-  ctx.beginPath(); ctx.roundRect(x, y, w, h, Math.min(w, h) * 0.2); ctx.stroke();
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, 8); ctx.stroke();
   const label = `${name[0].toUpperCase()}${name.slice(1)} ${Math.round(p[top] * 100)}%`;
-  ctx.font = "700 13px Figtree, system-ui, sans-serif";
+  ctx.font = "600 13px Host Grotesk, system-ui, sans-serif";
   const tw = ctx.measureText(label).width + 16, lx = Math.max(3, Math.min(x, rect.width - tw - 3));
   const ly = y - 28 >= 0 ? y - 28 : y + 4;
   ctx.fillStyle = COLORS[name];
-  ctx.beginPath(); ctx.roundRect(lx, ly, tw, 24, 8); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(lx, ly, tw, 24, 6); ctx.fill();
   ctx.fillStyle = INK;
   ctx.textBaseline = "middle";
   ctx.fillText(label, lx + 8, ly + 12.5);
@@ -161,7 +164,7 @@ function dinoStep(dt) {
   }
 }
 
-// The cube's face: the player's face cut out of the camera (mirrored), or an emoji without a camera.
+// The cube's face: the player's face cut out of the camera (mirrored), or the 3D face without a camera.
 function drawCube(ctx, c) {
   ctx.save();
   ctx.beginPath();
@@ -177,15 +180,15 @@ function drawCube(ctx, c) {
     ctx.scale(-1, 1);
     ctx.drawImage(image, cx - side / 2, cy - side / 2, side, side, 0, 0, c.w, c.h);
   } else {
-    ctx.fillStyle = COLORS.happy;
+    ctx.fillStyle = "#23272c";
     ctx.fillRect(c.x, c.y, c.w, c.h);
-    const size = Math.min(c.w, c.h) * 1.08;
-    drawFace(ctx, live.probs ? blend(live.probs, live.emotions) : dino.state === "over" ? "sad" : dino.y > 0 ? "happy" : dino.ducking ? "surprise" : "neutral",
-      c.x + (c.w - size) / 2, c.y + (c.h - size) / 2, size);
+    const size = Math.min(c.w, c.h) * 0.98;
+    ctx.drawImage(faceImage(dino.state === "over" ? "sad" : dino.y > 0 ? "happy" : dino.ducking ? "surprise" : "neutral"),
+      c.x + (c.w - size) / 2, c.y + (c.h - size) / 2, size, size);
   }
   ctx.restore();
-  ctx.lineWidth = 4;
-  ctx.strokeStyle = INK;
+  ctx.lineWidth = 2.5;
+  ctx.strokeStyle = FG;
   ctx.beginPath();
   ctx.roundRect(c.x, c.y, c.w, c.h, 10);
   ctx.stroke();
@@ -193,9 +196,8 @@ function drawCube(ctx, c) {
 
 function drawCactus(ctx, o) {
   const t = o.w * 0.36, cx = o.x + o.w / 2;
-  ctx.fillStyle = COLORS.disgust;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 3.5;
+  ctx.fillStyle = ctx.strokeStyle = "#aab1b8";
+  ctx.lineWidth = 1;
   ctx.lineJoin = "round";
   const arm = (side, y) => {
     ctx.beginPath();
@@ -212,9 +214,8 @@ function drawCactus(ctx, o) {
 
 function drawBird(ctx, o, now) {
   const flap = Math.sin(now / 80) * 14, x = o.x, y = o.y;
-  ctx.fillStyle = COLORS.sad;
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 3.5;
+  ctx.fillStyle = ctx.strokeStyle = "#aab1b8";
+  ctx.lineWidth = 1;
   ctx.lineJoin = "round";
   ctx.beginPath();  // body, beak to the left, tail to the right
   ctx.moveTo(x - 4, y + 14);
@@ -243,12 +244,12 @@ function dinoDraw() {
   W = rect.width / k;
   ctx.scale(k, k);
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = INK;
-  ctx.fillRect(0, GROUND - 1, W, 4);
   dino.scroll = (dino.scroll || 0) + (dino.state === "playing" ? dino.speed / 60 : 0);
+  ctx.fillStyle = "#59616a";
+  ctx.fillRect(0, GROUND - 1, W, 2);
   for (let i = 0; i < W / 90 + 2; i++) {  // pebbles make the speed visible
     const x = ((i * 90 - dino.scroll) % (W + 90) + W + 90) % (W + 90) - 40;
-    ctx.beginPath(); ctx.roundRect(x, GROUND + 20 + (i % 3) * 13, 12 + (i % 2) * 14, 4, 2); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(x, GROUND + 20 + (i % 3) * 13, 12 + (i % 2) * 14, 3, 2); ctx.fillStyle = "#3b4149"; ctx.fill();
   }
   for (const o of dino.obstacles) (o.kind === "bird" ? drawBird : drawCactus)(ctx, o, performance.now());
   drawCube(ctx, cubeBox());
@@ -257,7 +258,7 @@ function dinoDraw() {
   setText("dinoBest", dino.best ? `Best ${dino.best}` : "");
   setText("dinoMsg", dino.state === "playing" ? "" : dino.state === "over"
     ? `Ouch.<small>You made it to ${Math.floor(dino.score)}. Press Restart to go again.</small>`
-    : "Ready to run?<small>No camera? The ↑ and ↓ keys work too.</small>");
+    : "Ready to run?<small class=\"key-hint\">No camera? The ↑ and ↓ keys work too.</small>");
 }
 
 function meter(id, value) {
@@ -278,7 +279,7 @@ async function dinoStart() {
 
 const ROUNDS = 5, COUNTDOWN = 3, PERFORM = 3, WINDOW = 6;
 const TARGETS = Object.keys(COLORS).filter((e) => e !== "unsure");
-const actorFace = (e) => `<div class="actor-face">${faceSVG(e)}</div>`;
+const actorFace = (e) => `<div class="actor-face"><img src="${thumb(e)}" alt="" width="160" height="160"></div>`;
 const actor = { run: 0, best: loadBest("actor-best") };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -291,7 +292,7 @@ function rating(avg) {
 
 // Returns the round's score, or null if a restart cancelled this run.
 async function actorRound(run, target, index) {
-  $("actorStage").style.background = COLORS[target];
+  $("actorStage").style.setProperty("--mood", COLORS[target]);
   $("actorStage").innerHTML = `<div class="actor-round">Round ${index + 1} of ${ROUNDS}</div>${actorFace(target)}<div class="actor-target">${target[0].toUpperCase()}${target.slice(1)}</div>` +
     `<div class="actor-count" id="actorCount"></div><div class="actor-meter"><span id="actorMeter"></span></div>`;
   for (let c = COUNTDOWN; c > 0; c--) {
@@ -320,7 +321,7 @@ async function actorPlay() {
   const run = ++actor.run;  // pressing Restart starts a new run; the old one stops at its next check
   $("actorStart").textContent = "Restart";
   const ok = await useCamera($("actorCam"), (t) => {
-    if (run === actor.run) $("actorStage").innerHTML = `${actorFace("asleep")}<div class="actor-target">One moment</div><div class="actor-best">${t}</div>`;
+    if (run === actor.run) $("actorStage").innerHTML = `${actorFace("neutral")}<div class="actor-target">One moment</div><div class="actor-best">${t}</div>`;
   });
   if (run !== actor.run) return;
   if (!ok) {
@@ -342,10 +343,9 @@ async function actorPlay() {
     actor.best = total;
     saveBest("actor-best", total);
   }
-  $("actorStage").style.background = "";
   $("actorStage").innerHTML = `<div class="actor-target">${rating(total / ROUNDS)}</div>` +
     `<div class="actor-total">${total} of ${ROUNDS * 100}</div>` +
-    `<ul class="actor-scores">${targets.map((t, i) => `<li><span style="background:${COLORS[t]};border-radius:10px">${faceSVG(t)}</span><span>${t}</span>` +
+    `<ul class="actor-scores">${targets.map((t, i) => `<li><img src="${thumb(t)}" alt="" width="34" height="34"><span>${t}</span>` +
       `<span class="bar"><span style="width:${scores[i]}%;background:${COLORS[t]}"></span></span><b>${scores[i]}</b></li>`).join("")}</ul>` +
     `<div class="actor-best">Your best: ${actor.best}</div>`;
   $("actorStart").textContent = "Play again";
@@ -373,7 +373,6 @@ function frame(now) {
 }
 
 function actorReady() {
-  $("actorStage").style.background = "";
   $("actorStage").innerHTML = `${actorFace("happy")}<div class="actor-target">Ready for your close-up?</div>` +
     (actor.best ? `<div class="actor-best">Your best: ${actor.best} of ${ROUNDS * 100}</div>` : "");
   $("actorStart").textContent = "Start";
